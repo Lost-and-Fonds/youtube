@@ -2,21 +2,21 @@
   "schema": 1,
   "helpers": {
     "deno": {
-      "version": "2.9.7",
+      "version": "2.9.8",
       "license": "MIT",
-      "source": "https://github.com/denoland/deno/releases/tag/v2.9.7",
+      "source": "https://github.com/denoland/deno/releases/tag/v2.9.8",
       "platforms": {
-        "linux-amd64": {"url": "https://github.com/denoland/deno/releases/download/v2.9.7/deno-x86_64-unknown-linux-gnu.zip", "sha256": "c6527f24f4b16031d3ae4fa9f658d5f11534c8d84ce7dc8502420280919c3490", "archive_binary": "deno", "archive_format": "zip"},
-        "linux-arm64": {"url": "https://github.com/denoland/deno/releases/download/v2.9.7/deno-aarch64-unknown-linux-gnu.zip", "sha256": "c832298b1ad4422481334855f6003e0f54145762c5a134f20a489511d2f65bbf", "archive_binary": "deno", "archive_format": "zip"}
+        "linux-amd64": {"url": "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip", "sha256": "e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609", "archive_binary": "deno", "archive_format": "zip"},
+        "linux-arm64": {"url": "https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-unknown-linux-gnu.zip", "sha256": "d49596c20b9788cf8f5d8ddf644103d4bde56ed239753f0bdb92ba9361d51905", "archive_binary": "deno", "archive_format": "zip"}
       }
     },
     "yt-dlp": {
-      "version": "2026.08.19",
+      "version": "2026.12.06",
       "license": "GPL-3.0-or-later",
-      "source": "https://github.com/Lost-and-Fonds/youtube/releases/tag/youtube/helper-sources-2026.08.19",
+      "source": "https://github.com/yt-dlp/yt-dlp/tree/8e2116f51251506f0f041f089695a375b528ed4b",
       "platforms": {
-        "linux-amd64": {"url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.08.19/yt-dlp_linux", "sha256": "58162f9bfdc27458ea47bfcb311cf47028f17d8154a8bf7d689861d46399230a"},
-        "linux-arm64": {"url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.08.19/yt-dlp_linux_aarch64", "sha256": "b16e4dab368a816cd05d477d698a605a6ae87ccee1c8ffd38fa21d7254141fcc"}
+        "linux-amd64": {"url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_linux", "sha256": "babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046"},
+        "linux-arm64": {"url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_linux_aarch64", "sha256": "08f4e51c5b8ed97db1a9ee4b0a30d4865472223f8ebb8684dc343f726e2cac31"}
       }
     },
     "ffmpeg": {

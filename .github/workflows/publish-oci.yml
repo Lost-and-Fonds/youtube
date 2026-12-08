@@ -19,16 +19,16 @@ jobs:
       version: ${{ steps.pack.outputs.version }}
       digest: ${{ steps.pack.outputs.digest }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Lost-and-Fonds/stashd-packaging
           ref: 0862d5cc39485257723a6adfb8d802da91616a59 # v0.1.0
           path: .packaging
           persist-credentials: false
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.5'
           extensions: xml, xmlwriter, pdo_sqlite
@@ -36,8 +36,8 @@ jobs:
       - name: Install verified OCI tools
         run: |
           set -euo pipefail
-          curl -fsSLo "$RUNNER_TEMP/oras.tar.gz" https://github.com/oras-project/oras/releases/download/v1.3.3/oras_1.3.3_linux_amd64.tar.gz
-          echo "9ce999f8d2de03fc03968b29d743077a58783e545e5eaa53917ca177352d0e59  $RUNNER_TEMP/oras.tar.gz" | sha256sum -c -
+          curl -fsSLo "$RUNNER_TEMP/oras.tar.gz" https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_amd64.tar.gz
+          echo "d8e1dce2fd8ce996f1d901845b688eb0cf505a6082897606f053825bb47935d1  $RUNNER_TEMP/oras.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/oras.tar.gz" -C "$RUNNER_TEMP" oras
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
           curl -fsSLo "$RUNNER_TEMP/umoci" https://github.com/opencontainers/umoci/releases/download/v0.6.0/umoci.linux.amd64
@@ -72,7 +72,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "digest=$(oras resolve --oci-layout "$index:stashd")" >> "$GITHUB_OUTPUT"
           tar -cf "$RUNNER_TEMP/provider-oci.tar" -C "$index" .
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: provider-oci
           path: ${{ runner.temp }}/provider-oci.tar
@@ -87,17 +87,17 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: provider-oci
       - name: Install verified ORAS
         run: |
           set -euo pipefail
-          curl -fsSLo "$RUNNER_TEMP/oras.tar.gz" https://github.com/oras-project/oras/releases/download/v1.3.3/oras_1.3.3_linux_amd64.tar.gz
-          echo "9ce999f8d2de03fc03968b29d743077a58783e545e5eaa53917ca177352d0e59  $RUNNER_TEMP/oras.tar.gz" | sha256sum -c -
+          curl -fsSLo "$RUNNER_TEMP/oras.tar.gz" https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_amd64.tar.gz
+          echo "d8e1dce2fd8ce996f1d901845b688eb0cf505a6082897606f053825bb47935d1  $RUNNER_TEMP/oras.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/oras.tar.gz" -C "$RUNNER_TEMP" oras
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
