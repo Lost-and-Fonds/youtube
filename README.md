@@ -29,4 +29,5 @@ and promotion; this package owns YouTube protocol behavior only.
 `stashd-plugin/helpers.lock.json` pins Deno, yt-dlp, and FFmpeg 9.1 for
 linux/amd64 and linux/arm64. The provider workflow verifies the helpers
 and packages them with `stashd-pack`. The runtime invokes the packaged
-executables. See [FFmpeg notices and corresponding source](stashd-plugin/licenses/ffmpeg/README.md).
+executables. See the [FFmpeg](stashd-plugin/licenses/ffmpeg/README.md)
+and [yt-dlp](stashd-plugin/licenses/yt-dlp/README.md) notices and source.
