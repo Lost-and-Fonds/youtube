@@ -12,7 +12,7 @@
     },
     "yt-dlp": {
       "version": "2026.08.19",
-      "license": "Unlicense",
+      "license": "GPL-3.0-or-later",
       "source": "https://github.com/yt-dlp/yt-dlp/releases/tag/2026.08.19",
       "platforms": {
         "linux-amd64": {"url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.08.19/yt-dlp_linux", "sha256": "58162f9bfdc27458ea47bfcb311cf47028f17d8154a8bf7d689861d46399230a"},
@@ -20,12 +20,12 @@
       }
     },
     "ffmpeg": {
-      "version": "N-126655-gbfac54a03b",
+      "version": "9.1",
       "license": "GPL-3.0-or-later",
-      "source": "https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-09-19-13-11",
+      "source": "https://github.com/Lost-and-Fonds/stashd-packaging/releases/tag/ffmpeg-9.1-build.1",
       "platforms": {
-        "linux-amd64": {"url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-09-19-13-11/ffmpeg-N-126655-gbfac54a03b-linux64-gpl.tar.xz", "sha256": "017b4839ce22eba2ca25e67148b022676ebf0d589ac54498782e163f7faa3c8f", "archive_binary": "ffmpeg-N-126655-gbfac54a03b-linux64-gpl/bin/ffmpeg"},
-        "linux-arm64": {"url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-09-19-13-11/ffmpeg-N-126655-gbfac54a03b-linuxarm64-gpl.tar.xz", "sha256": "e2fd2897b464aa63229a6887385bd65374e81a700debacb7b6d509d9544548ab", "archive_binary": "ffmpeg-N-126655-gbfac54a03b-linuxarm64-gpl/bin/ffmpeg"}
+        "linux-amd64": {"url": "https://github.com/Lost-and-Fonds/stashd-packaging/releases/download/ffmpeg-9.1-build.1/ffmpeg-9.1-linux-amd64.tar.xz", "sha256": "02f9f634b34a4e4e1fab29febe9692a0255a975a8c04237ddbe297dd87325e37", "archive_binary": "ffmpeg-9.1-linux-amd64/bin/ffmpeg"},
+        "linux-arm64": {"url": "https://github.com/Lost-and-Fonds/stashd-packaging/releases/download/ffmpeg-9.1-build.1/ffmpeg-9.1-linux-arm64.tar.xz", "sha256": "bbc11d6cc6f83ec14b2b8e2d1b46ee67ca74f9d0de40d061157cceb3d75cc49b", "archive_binary": "ffmpeg-9.1-linux-arm64/bin/ffmpeg"}
       }
     }
   }
