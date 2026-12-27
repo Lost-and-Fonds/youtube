@@ -11,7 +11,7 @@ from upstream import Upstream, WEB, CDN, CHANNEL, MEDIA, VIDEO, entry
 
 CORE, PACKAGE, ROOT = [Path(arg).resolve() for arg in sys.argv[1:]]
 sys.path.insert(0, str(CORE / 'tests'))  # test infrastructure only, not the package
-from acceptance import BIN, database, cli, reply, await_state
+from acceptance import BIN, database, cli, reply, await_state, run as command
 from custody_acceptance import Vault, stopped, reap, sha512
 from discovery_acceptance import pages
 from filesystem_custody_cutover import decisions
@@ -39,7 +39,7 @@ def revision_of(package):
     # Recompute Core's exact package identity independently, including executable bits.
     tree = hashlib.sha256(b'stashd-rust-package-v1\0')
     assert {p.name for p in package.iterdir()} == {
-        'stashd-plugin.json', 'youtube-input', 'parse.php', 'YouTubeParser.php', 'sdk.commit'}
+        'stashd-plugin.json', 'youtube-input', 'parse.php', 'YouTubeParser.php', 'acquire.py', 'sdk.commit'}
     for path in sorted(package.iterdir()):
         assert path.is_file() and not path.is_symlink()
         name = path.name.encode()
@@ -59,7 +59,7 @@ def install(url, deployment, policy):
     env = vault.env
     env.update(STASHD_PLUGIN_ROOT=str(store), STASHD_PLUGIN_HTTP_GRANTS=str(grants),
                STASHD_PLUGIN_CGROUP=str(deployment), STASHD_OPERATIONS_LOCK=str(lock),
-               STASHD_PLUGIN_HELPERS='yt-dlp')
+               STASHD_PLUGIN_HELPERS='python3')
     cli(env, 'migrate', '--force')
     revision = revision_of(PACKAGE)
     installed = reply(env, 'plugin:install', str(PACKAGE))
@@ -74,7 +74,7 @@ def install(url, deployment, policy):
     configured = reply(env, 'input:create-external', *selected, BASE + '/channel/' + CHANNEL, '--producer-namespace', DOMAIN)
     assert configured['resolved'] == CHANNEL and configured['revision'] == revision
     sdk = (PACKAGE / 'sdk.commit').read_text().strip()
-    assert sdk == 'b31c68a070afbe8ee54baeb9db222702e48bc655'
+    assert sdk == '55a7ba2d38fdb549ac9efde78a2be711a37b4c23'
     tools = {name: hashlib.sha256(Path('/usr/bin', name).read_bytes()).hexdigest()
              for name in ('php', 'yt-dlp')}
     assert tools['yt-dlp'] == SELECTOR
@@ -131,12 +131,12 @@ def verify(vault, sql, source, run, discovered, row, version, changed, label):
     assert marker['binding'] == dict(item=uri, producer=producer, source=selection), marker['binding']
     expected = entry(video, changed)
     provenance = dict(channel=CHANNEL, video=video, reference=BASE + '/watch?v=' + video,
-                      format='18', height=360, last_modified='1730000000000000', bytes=len(MEDIA[video]),
-                      selector_sha256=SELECTOR)
+                      tracks={'media': dict(format='18', height=360, last_modified='1730000000000000',
+                                            bytes=len(MEDIA[video]))}, yt_dlp_sha256=SELECTOR)
     description = 'Description for ' + video
     metadata = dict(source=provenance, feed=expected, title=expected['title'], description=description,
-                    author='Fixture author')
-    assert marker['capture_basis'] == 'youtube/1/' + digest(encoded([provenance, expected, expected['title'], description]))
+                    author='Fixture author', duration=None)
+    assert marker['capture_basis'] == 'youtube/2/' + digest(encoded([provenance, expected, expected['title'], description, None]))
     events = decisions(vault, row['id'])
     accepts = [e['accepted'] for e in events if e['kind'] == 'accept']
     assert len(accepts) == len(marker['components']) == 2
@@ -168,7 +168,7 @@ def verify(vault, sql, source, run, discovered, row, version, changed, label):
         assert int(component['size_bytes']) == len(content) == receipt['evidence']['size']
         assert component['media_type'] == ('video/mp4' if kind == 'media' else 'application/json')
         facet, = component['metadata']
-        assert facet['schema'] == 'urn:stashd:youtube:capture:1' and json.loads(facet['json']) == provenance
+        assert facet['schema'] == 'urn:stashd:youtube:capture:2' and json.loads(facet['json']) == provenance
         path = ROOT / 'exports' / f'{label}-{video}-{kind}'
         reply(vault.env, 'asset:export', asset, version, logical, str(path))
         assert path.read_bytes() == content
@@ -283,7 +283,7 @@ def negatives(vault, source, upstream, group, grant, policy):
     upstream.videos = [VIDEO]
     before = {p: p.read_bytes() for p in vault.root.glob('*/*/*/inventory.json')}
     assert len(before) == 6  # two Items, four Assets
-    for fault in ['cancel', 'denied', 'login', 'wrong-video', 'not-media', 'short']:
+    for fault in ['cancel', 'offline', 'denied', 'login', 'wrong-video', 'not-media', 'short']:
         upstream.fault = fault
         run, _ = discover(vault, source, upstream, fault)
         row = one(vault, run)
@@ -299,7 +299,7 @@ def negatives(vault, source, upstream, group, grant, policy):
                     processes.append(dict(pid=pid, name=(proc / 'comm').read_text().strip(),
                                           command=[s.decode() for s in command]))
                 assert any(p['command'][0] == '/plugin/youtube-input' for p in processes)
-                assert any('/usr/bin/yt-dlp' in p['command'] for p in processes), processes
+                assert any('/usr/bin/python3' in p['command'] for p in processes), processes
                 assert any('--unshare-all' in p['command'] for p in processes), processes
                 cli(env, 'operations:cancel', assignment)
                 assert vault.submit('inspect', scope=scope)['stopped']
@@ -309,7 +309,9 @@ def negatives(vault, source, upstream, group, grant, policy):
             await_state(lambda: drained(group))
             cli(env, 'input:reconcile-acquisition', assignment)
         else:
-            if fault == 'denied':
+            if fault == 'offline':
+                grant.write_text(encoded({**policy, 'helper_http': []}))
+            elif fault == 'denied':
                 grant.write_text(encoded({**policy, 'downloads': {}}))
             try:
                 print(reply(env, 'operations:work'), flush=True)
@@ -323,12 +325,15 @@ def negatives(vault, source, upstream, group, grant, policy):
         expected = 'cancelled' if fault == 'cancel' else 'failed'
         assert status['state'] == admission['status'] == expected, (status, admission, final)
         assert drained(group) and final['result'] is None and final['status'] == expected
-        assert any(path.startswith('/watch?') for _, path in upstream.requests[start:])
+        if fault == 'offline':
+            assert not upstream.requests[start:]
+        elif fault != 'cancel':
+            assert any(path.startswith('/watch?') for _, path in upstream.requests[start:])
         assert sum(host == CDN for host, _ in upstream.requests[start:]) == (fault in {'short', 'not-media'})
         assert not any(path.startswith('/oembed?') for _, path in upstream.requests[start:])
         if fault == 'login':
             assert 'authentication' in final['error']
-            assert upstream.requests[start:] == [[WEB, '/watch?v=' + VIDEO]]
+            assert all(host == WEB for host, _ in upstream.requests[start:])
         assert not any(e['kind'] in ['accept', 'settle-acquisition'] for e in decisions(vault, scope))
         assert before == {p: p.read_bytes() for p in vault.root.glob('*/*/*/inventory.json')}
         if expected == 'failed':
@@ -345,11 +350,17 @@ def adaptive(vault, source, upstream):
         subprocess.run(['ffmpeg', '-v', 'error', '-i', 'pipe:0', '-map', '0:' + stream,
                         '-c', 'copy', str(path)], input=MEDIA[VIDEO], check=True)
         upstream.tracks[tag] = path.read_bytes()
+    # Valid MP4 free space forces yt-dlp's HTTP downloader across its 10 MiB
+    # chunk boundary, without requiring a large checked-in video fixture.
+    padding = 11 << 20
+    upstream.tracks[134] += padding.to_bytes(4, 'big') + b'free' + bytes(padding - 8)
     prior = {}
     for label in ['split', 'split-repeat']:
         start = len(upstream.requests)
         run, observed = discover(vault, source, upstream, label)
-        reply(vault.env, 'operations:work')
+        # Debug-build SHA-512 verification and publication of the multi-range
+        # fixture can exceed the CLI smoke-test default of 15 seconds.
+        command(str(BIN), 'operations:work', env=vault.env, timeout=90)
         row = one(vault, run)
         assert row['status'] == 'preserved', row
         item = row['result']['item']
@@ -384,7 +395,9 @@ def adaptive(vault, source, upstream):
                 assert metadata['source']['tracks']['audio']['format'] == '140'
                 assert metadata['source']['tracks']['video']['format'] == '134'
                 assert b'not-archival' not in data
-        assert [h for h, _ in upstream.requests[start:]] == [WEB, WEB, WEB, CDN, CDN, WEB]
+        assert [h for h, _ in upstream.requests[start:]] == [WEB, WEB, WEB, WEB, CDN, CDN, CDN, WEB]
+        assert [path for h, path in upstream.requests[start:] if h == CDN] == [
+            f'/videoplayback?id={VIDEO}&itag={tag}' for tag in (134, 134, 140)]
         save(label, dict(row=row, item=document))
     print('PASS adaptive track exports, exact metadata, three receipts and unchanged payload reuse', flush=True)
 

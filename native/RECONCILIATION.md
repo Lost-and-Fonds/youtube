@@ -20,6 +20,12 @@ Reviewed source and tests on GitHub. A prior live trial reported successful disc
 
 ## Behaviour reconciliation
 
+### P0 implementation update (28 December 2026 NZDT)
+
+The rows below retain the original comparison where work is still outstanding. The native branch now uses the pinned yt-dlp Python library for extraction, selection and downloading (`native/acquire.py`), not the former direct player route. Core's anonymous acquisition-only helper HTTP adapter shares its existing grant and staging limits; the SDK transfers a reservation writer and checks its return. No plugin networking, raw credentials or new WIT methods. Host Python and the existing pinned zipapp are required: the PHP standalone executable in `helpers.lock.json` is not an importable Python library. Deno and FFmpeg are not runtime requirements for this deliberately bounded direct-HTTPS originals profile. No claim of parity on JS-dependent formats, sessions, helper-based discovery or interactive progress.
+
+On the deployed PHP reference, read-only checks identified active 0.3.53, yt-dlp matching the Linux amd64 helper lock, Deno and FFmpeg present, recent ready original video Assets and recent failed supplementary jobs. Optional API, session and token configuration had recent use timestamps. No secret values were inspected, exported or reused. The deployed source digest differs from the repository's PHP reference; the inspected acquisition options agree on helper selection, optional credentials and format policy. These observations do not establish which credentials any successful download required.
+
 | Capability | PHP reference | Native live-trial branch | Decision |
 |---|---|---|---|
 | Canonical channels | Resolves channel URL and metadata; can resolve handle and legacy aliases | Strict canonical channel ID, local resolve; no source metadata | Keep strict validation; port canonicalisation and title/artwork when needed |
@@ -31,15 +37,15 @@ Reviewed source and tests on GitHub. A prior live trial reported successful disc
 | Discovery errors | Some incomplete items recorded from helper; distinct region-unavailable observation | Typed authentication errors; strict identity checks | Keep typed errors; preserve known missing items; never label partial inventory exhaustive |
 | Selection | Filters Shorts/live; role-selective acquisition | Rejects options; Core branch adds exact --source-id selection | Preserve exact single-video selection, add legacy filters via native options |
 | Credential | Optional Data API key; named query-injected credential against Google API | No declared credential slots; HTTP host currently one bearer policy | Implement equivalent named optional API slot using scoped host credential injection |
-| Download authentication | Optional authenticated session configuration exposed by legacy host | No configured authentication; LOGIN_REQUIRED accurately fails | Reuse legitimate authenticated helper integration where supported, not a new YouTube login/extractor subsystem; keep secrets out of outputs |
-| Actual acquisition | yt-dlp helper; FFmpeg for mux/extraction | Custom watch/player/direct-CDN route with offline format selection | **Replace as normal route with real yt-dlp acquisition** |
-| Dependencies | Packaged/pinned yt-dlp, Deno, FFmpeg across linux/amd64 and arm64 | Host PHP parser; hash-pinned /usr/bin/yt-dlp offline; amd64 candidate | Reuse helper lock/provenance/distribution mechanism; validate parity on amd64 first |
-| Primary media | yt-dlp video, merged container; selectable audio mode | Direct progressive MP4 or separate AVC/AAC tracks | Explicitly select preservation and quality policy, no silent format changes; don't require transcoding to archive |
-| Metadata | yt-dlp info JSON | Curated feed/player/oEmbed JSON + capture provenance | Preserve useful yt-dlp metadata with stable provenance; exclude credentials and ephemeral signed URLs; define schema evolution |
+| Download authentication | Optional authenticated session configuration exposed by legacy host | Anonymous only. yt-dlp sign-in denial maps to nonretryable authentication | A future approved deployment needs explicit helper credential mediation; no bearer-token or API-key substitution |
+| Actual acquisition | yt-dlp helper; FFmpeg for mux/extraction | yt-dlp `extract_info` and `dl`, mediated HTTPS, separate reserved stdout writers | Replaced custom route; controlled real-helper tests, not evidence of live access |
+| Dependencies | Packaged/pinned yt-dlp, Deno, FFmpeg across linux/amd64 and arm64 | Host PHP Atom parser, approved python3, SHA-256-pinned yt-dlp zipapp 2026.12.12 | Deliberate amd64 trial pin; release packaging and JS runtime deferred |
+| Primary media | yt-dlp video, merged container; selectable audio mode | Prefer separate AVC ≤720p and AAC originals, otherwise combined MP4 ≤1080p | Preserve original bytes without muxing; configurable choices later |
+| Metadata | yt-dlp info JSON | Curated yt-dlp title, description, duration, Atom and oEmbed, `capture:2` tool and representation provenance | No raw info dump or ephemeral URLs; revalidate `youtube/2/` basis on Resume |
 | Artwork | Thumbnail file; discovery artwork references | Absent | Reuse artwork extraction/role and validation |
 | Captions | Creator captions, optional automatic captions; default language en; VTT; language mapping | Absent | Port requested-language and role semantics; optional later |
 | Acquisition gaps | Can acquire specific missing roles and return unavailable roles | Resume existing receipts works; RetryMissing explicitly rejects | Preserve newer receipt semantics; port role-specific gap handling to Retry Missing |
-| Progress and size | Bytes, estimated-byte flag, percent callbacks; duration/definition/thumbnail-based size estimates; SQLite learns median bitrate of recent observations | Core reservation/receipt progress, exact source sizes; discovery size unknown | Reuse relevant provider estimates and yt-dlp progress; label estimates, preserve actual Core byte accounting; don't copy local SQLite without need |
+| Progress and size | Bytes, estimated-byte flag, percent callbacks; duration/definition/thumbnail-based size estimates; SQLite learns median bitrate of recent observations | Exact yt-dlp selection sizes, cumulative helper stdout activity and Core reservation/receipt accounting; discovery size unknown | Reuse relevant provider estimates and yt-dlp progress; label estimates, preserve actual Core byte accounting; don't copy local SQLite without need |
 | Failed acquisition | Nonzero helper exit fails; absent required media fails | Strong typed failure and no false custody receipts | Preserve newer host/journal protections; test helper failures and missing output |
 | Output validation | Parse reported artifacts, reject outside staging/traversal, dedupe paths, MIME/role/language mapping | Core staged writer/checkpoint verification, MIME/signature/identity checks | Translate legacy output handling to bounded owned staging; never publish directly from helper |
 | History/resume | Legacy result and staging model; no v0.20 checkpoint receipt model | Durable expectation/basis, receipts, exact pins, accepted-component resume | Keep native v0.20 model; must not discard or fetch already accepted components again solely to satisfy helper API |
@@ -54,7 +60,9 @@ Reviewed source and tests on GitHub. A prior live trial reported successful disc
 4. **Legacy metadata is broader, not automatically safer:** raw tool info may include temporary playback references or sensitive request details. Review the fields and preserve non-secret source metadata plus representation/tool provenance; do not copy everything blindly.
 5. **Code/documentation mismatch is not a reason to rewrite stable features.** Preserve observed intended behaviours, test the corrected semantics and record deliberate differences. Do not remove existing PHP tests or change its installation.
 
-## What genuinely belongs to Rust Core / SDK
+## What genuinely belongs to Rust Core / SDK (original gap analysis)
+
+The generic acquisition broker and owned-writer convenience API described above address the anonymous P0 subset. The following bullets describe the pre-change baseline and remaining design constraints.
 
 The obstacle is a host capability gap, not an unsolved YouTube download algorithm.
 
@@ -65,6 +73,12 @@ The obstacle is a host capability gap, not an unsolved YouTube download algorith
 - Helper output currently has one owned writer, whereas yt-dlp can emit several files and run post-processing. Reconcile this with the canonical owned staging/stream contract using a minimal adapter or bounded transport as appropriate. Any scratch data must be host-controlled and budgeted, isolated from the Vault, with validated file identities and cleanup. Do not expose Vault or arbitrary host paths, adopt an unverified file manifest, or accumulate large media in memory.
 - Maintain native SDK lifecycle and progressive custody. Detect expected components from selected capture, checkpoint completed bytes, retain receipts, map cancellation/failed output correctly. Revalidate stable representation/metadata basis before resuming; skip accepted work. Use actual helper activity, transfer and custody metrics.
 - Preserve established Item identity and semantic Asset keys. Existing native channel namespace and video IDs have already been used by the experimental deployment. When playlist/direct-video sources are added, explicitly reconcile namespace/reference semantics to avoid duplicate logical videos. Do not change old archived Item identifiers or migrate the PHP archive as part of this trial.
+
+### Trial evidence and remaining access gap
+
+With Core `b7e9b66`, SDK `55a7ba2` and installed native revision `9020b1e0829912621d1c68453818e3ed0941e05f0d2fc79efff3cbedec5dec54`, three supervised Atom Runs observed the same 15 identities. Only `pZECNuPgiSA` was admitted per Run. Two attempts reached matching yt-dlp capture bases and exact video/audio declarations, not receipts. The first grant lacked a CDN; the second used one previously observed origin with fresh resolution. The actual second request target and failure reason were not established. A final diagnostic worker (same access checks, hostname/status logging only) observed sign-in refusal during extraction, before media. No accepted component, settlement, new OCFL Object, live export or successful unchanged repeat. All three Assignments were cancelled after recording failure. This is neither proof that every request requires credentials nor evidence that credentials alone would suffice.
+
+The legacy optional slots are `youtube-cookies` (Netscape session) and `youtube-po-token` (optional); `youtube-data-api` is discovery only. The current native package declares no such slots. Do **not** place cookies in the HTTP bearer token file, helper arguments, plugin directory, chat or a discovery option. A separately authorised session would need a declared optional slot, a host-owned opaque reference scoped to this exact package/component and approved helper, use-time authorisation and a tested private helper binding per `wit/io.wit`. The current anonymous broker intentionally denies that combination. Do not reuse the production session or treat this as a configuration-only toggle. A supervised retry must also establish the actual fresh media origins before granting them individually.
 
 ## Implementation order (not a new broad goal)
 

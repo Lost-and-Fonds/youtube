@@ -1,107 +1,100 @@
-use super::{Entry, Format, Host, Player, Result, SELECTOR, invalid, parse};
+//! yt-dlp selects ephemeral transfer records. Only the allowlisted stable
+//! fields below enter provenance, metadata or the recovery basis.
+use super::{Entry, Host, PluginError, PluginErrorDetail, Result, invalid};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-// The web response may describe tracks without offering direct URLs. Ask the
-// public, anonymous non-JS player profile used by the pinned yt-dlp release.
-// No credentials, access challenges, scripts or signature transformations.
-pub(super) fn adaptive(host: &mut Host<'_, '_>, entry: &Entry, watch: &Player) -> Result<Player> {
-    let document = host.post_json(
-        "https://www.youtube.com/youtubei/v1/player?prettyPrint=false".into(),
-        &json!({"videoId":entry.id, "context":{"client":{
-            "clientName":"VISIONOS", "clientVersion":"1.02",
-            "deviceMake":"Apple", "deviceModel":"RealityDevice17,1",
-            "osName":"visionOS", "osVersion":"26.5.23O471"
-        }}}),
-        2 << 20,
+const TOOL: &str = "64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf";
+pub(super) const DOWNLOAD: &[&str] = &["-ISB", "/plugin/acquire.py", "download"];
+
+#[derive(Deserialize)]
+pub(super) struct Selection {
+    id: String,
+    channel: String,
+    pub title: String,
+    pub description: String,
+    pub duration: Option<u64>,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct Track {
+    pub name: String,
+    pub mime: String,
+    pub bytes: u64,
+    format: String,
+    modified: String,
+    height: Option<u32>,
+    url: String,
+}
+
+pub(super) fn select(host: &mut Host<'_, '_>, entry: &Entry) -> Result<Selection> {
+    let request = json!({"id":entry.id, "channel":entry.channel});
+    let output = host.filter(
+        "python3",
+        &["-ISB", "/plugin/acquire.py", "extract"],
+        request.to_string().as_bytes(),
+        256 << 10,
     )?;
-    let player: Player = parse(&["adaptive", &entry.id, &entry.channel], &document)?;
-    if player.title != watch.title || player.description != watch.description {
-        return Err(invalid("Inconsistent player metadata"));
+    let response: Value =
+        serde_json::from_slice(&output).map_err(|_| invalid("Invalid helper output"))?;
+    if let Some(error) = response.get("error") {
+        return Err(match error.as_str() {
+            Some("authentication") => PluginError::Authentication(PluginErrorDetail {
+                message: "YouTube requires sign-in".into(),
+                retryable: false,
+            }),
+            Some("rate-limited") => PluginError::RateLimited(PluginErrorDetail {
+                message: "YouTube rate limited".into(),
+                retryable: true,
+            }),
+            _ => invalid("YouTube extraction unavailable"),
+        });
     }
-    Ok(player)
+    let selection: Selection =
+        serde_json::from_value(response).map_err(|_| invalid("Invalid yt-dlp selection"))?;
+    let valid = match selection.tracks.as_slice() {
+        [media] => media.name == "media" && media.height.is_some_and(|h| (1..=1080).contains(&h)),
+        [video, audio] => {
+            video.name == "video"
+                && video.height.is_some_and(|h| (1..=720).contains(&h))
+                && audio.name == "audio"
+        }
+        _ => false,
+    };
+    if !valid
+        || selection.id != entry.id
+        || selection.channel != entry.channel
+        || selection.title.trim().is_empty()
+        || selection.tracks.iter().any(|t| {
+            t.bytes == 0
+                || t.format.is_empty()
+                || t.modified.parse::<u64>().is_err()
+                || t.mime
+                    != if t.name == "audio" {
+                        "audio/mp4"
+                    } else {
+                        "video/mp4"
+                    }
+        })
+    {
+        return Err(invalid("Unsupported yt-dlp selection"));
+    }
+    Ok(selection)
 }
 
-pub(super) struct Track<'a> {
-    pub name: &'static str,
-    pub mime: &'static str,
-    pub format: &'a Format,
-}
-
-pub(super) fn provenance(entry: &Entry, reference: &str, tracks: &[Track<'_>]) -> Value {
+pub(super) fn provenance(entry: &Entry, reference: &str, tracks: &[Track]) -> Value {
     let mut source = json!({
-        "channel":entry.channel, "video":entry.id, "reference":reference, "selector_sha256":SELECTOR,
+        "channel":entry.channel, "video":entry.id, "reference":reference, "yt_dlp_sha256":TOOL,
     });
     for track in tracks {
-        // Preserve the original progressive representation's capture basis.
-        let target = if track.name == "media" {
-            &mut source
-        } else {
-            &mut source["tracks"][track.name]
-        };
-        let f = track.format;
-        target["format"] = json!(f.format_id);
-        target["last_modified"] = json!(f.modified);
-        target["bytes"] = json!(f.size);
-        if f.height > 0 {
-            target["height"] = json!(f.height);
+        let target = &mut source["tracks"][&track.name];
+        target["format"] = json!(track.format);
+        target["last_modified"] = json!(track.modified);
+        target["bytes"] = json!(track.bytes);
+        if let Some(height) = track.height {
+            target["height"] = json!(height);
         }
     }
     source
-}
-
-pub(super) fn formats(player: &Player, adaptive: bool) -> Vec<Value> {
-    player
-        .formats
-        .iter()
-        .map(|format| {
-            let mut record = json!(format);
-            if adaptive {
-                let (video, audio) = if format.ext == "m4a" {
-                    ("none", "mp4a.40.2")
-                } else {
-                    ("avc1", "none")
-                };
-                record["vcodec"] = json!(video);
-                record["acodec"] = json!(audio);
-            }
-            record
-        })
-        .collect()
-}
-
-pub(super) fn tracks<'a>(
-    player: &'a Player,
-    adaptive: bool,
-    selected: &str,
-) -> Result<Vec<Track<'a>>> {
-    let lookup = |id: &str, ext: &str, maximum| {
-        player
-            .formats
-            .iter()
-            .find(|f| f.format_id == id && f.ext == ext && f.height <= maximum && f.size > 0)
-            .ok_or_else(|| invalid("No supported MP4 representation"))
-    };
-    if adaptive {
-        let (video, audio) = selected
-            .split_once('+')
-            .ok_or_else(|| invalid("Expected both tracks"))?;
-        Ok(vec![
-            Track {
-                name: "video",
-                mime: "video/mp4",
-                format: lookup(video, "mp4", 720)?,
-            },
-            Track {
-                name: "audio",
-                mime: "audio/mp4",
-                format: lookup(audio, "m4a", 0)?,
-            },
-        ])
-    } else {
-        Ok(vec![Track {
-            name: "media",
-            mime: "video/mp4",
-            format: lookup(selected, "mp4", 1080)?,
-        }])
-    }
 }

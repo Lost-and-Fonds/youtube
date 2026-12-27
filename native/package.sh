@@ -18,6 +18,6 @@ executable=$(printf '%s' "$build" | jq -er '
     select(.reason == "compiler-artifact" and .target.name == "youtube-input") | .executable')
 mkdir -m 700 "$out"
 install -m 700 "$executable" "$out/"
-install -m 600 parse.php YouTubeParser.php stashd-plugin.json "$out/"
+install -m 600 parse.php YouTubeParser.php acquire.py stashd-plugin.json "$out/"
 printf '%s\n' "$revision" > "$out/sdk.commit"
 (cd "$out" && sha256sum *)

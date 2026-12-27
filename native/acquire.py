@@ -1,0 +1,173 @@
+"""Pinned yt-dlp adapter. No network namespace access or output filesystem."""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import struct
+import sys
+from urllib.parse import parse_qs, urlsplit
+
+TOOL = Path('/usr/bin/yt-dlp')
+PIN = '64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf'
+if hashlib.sha256(TOOL.read_bytes()).hexdigest() != PIN:
+    raise RuntimeError('Unapproved yt-dlp archive')
+sys.path.insert(0, str(TOOL))
+from yt_dlp import YoutubeDL
+from yt_dlp.networking.common import RequestHandler, Response
+from yt_dlp.networking.exceptions import HTTPError, TransportError
+from yt_dlp.utils import DownloadError
+
+# Prefer separate originals to a remux. No FFmpeg, temporary media, DASH
+# manifests or unbounded playlists in this profile. yt-dlp selects the tracks.
+FORMAT = ('bestvideo[protocol=https][ext=mp4][vcodec^=avc1][height<=720][filesize>0]+'
+          'bestaudio[protocol=https][ext=m4a][acodec^=mp4a][filesize>0]/'
+          'best[protocol=https][ext=mp4][vcodec^=avc1][acodec^=mp4a][height<=1080][filesize>0]')
+
+
+class Body(io.RawIOBase):
+    def __init__(self, length, check_signature):
+        self.remaining = length
+        self.check = check_signature
+
+    def read(self, size=None):
+        count = self.remaining if size is None or size < 0 else min(size, self.remaining)
+        data = wire.read(count)
+        if len(data) != count:
+            raise TransportError('Truncated response')
+        self.remaining -= count
+        if self.check and count:
+            if data[4:8] != b'ftyp':
+                raise TransportError('Unexpected media signature')
+            self.check = False
+        return data
+
+
+class CoreRH(RequestHandler):
+    _SUPPORTED_URL_SCHEMES = ('https',)
+    _SUPPORTED_PROXY_SCHEMES = ()
+    _SUPPORTED_FEATURES = ()
+    error = None
+    media = None
+
+    def _check_extensions(self, extensions):
+        super()._check_extensions(extensions)
+        for key in ('cookiejar', 'timeout', 'legacy_ssl', 'keep_header_casing'):
+            extensions.pop(key, None)
+
+    def _send(self, request):
+        url = urlsplit(request.url)
+        headers = self._get_headers(request)
+        if self.media:
+            if request.url != self.media['url'] or request.method != 'GET':
+                raise TransportError('Unexpected download target')
+            fields = [(k, v) for k, v in headers.items() if k.lower() == 'range']
+        else:
+            if url.netloc != 'www.youtube.com':
+                raise TransportError('Unexpected extraction target')
+            fields = [(k, v) for k, v in headers.items() if k.lower() in {
+                'accept', 'accept-language', 'user-agent', 'content-type', 'origin',
+                'referer', 'x-youtube-client-name', 'x-youtube-client-version', 'x-goog-visitor-id'}]
+            fields.append(('accept-encoding', 'identity'))
+        body = request.data or b''
+        frame = json.dumps(dict(method=request.method, url=request.url, headers=fields,
+                                length=len(body))).encode()
+        wire.write(struct.pack('!I', len(frame)) + frame + body)
+        wire.flush()
+        size, = struct.unpack('!I', wire.read(4))
+        if size > 1024 * 1024:
+            raise TransportError('Header limit')
+        reply = json.loads(wire.read(size))
+        if 'error' in reply:
+            CoreRH.error = reply['error']
+            raise TransportError('Core HTTP request failed')
+        status = reply['status']
+        headers = dict(reply['headers'])
+        if status not in (200, 206):
+            raise HTTPError(Response(Body(reply['length'], False), request.url, headers, status=status))
+        first = False
+        if self.media:
+            if headers.get('content-type', '').split(';')[0] != self.media['mime']:
+                raise TransportError('Unexpected media type')
+            offset = self.media['offset']
+            end = offset + reply['length']
+            size = self.media['bytes']
+            if status == 206:
+                if headers.get('content-range') != f'bytes {offset}-{end - 1}/{size}':
+                    raise TransportError('Invalid media range')
+            elif offset or end != size:
+                raise TransportError('Unexpected media length')
+            if end > size or end == offset:
+                raise TransportError('Invalid byte count')
+            first = offset == 0
+            self.media['offset'] = end
+        return Response(Body(reply['length'], first), request.url, headers, status=status)
+
+
+class MediatedDL(YoutubeDL):
+    def build_request_director(self, handlers, preferences=None):
+        return super().build_request_director([CoreRH])
+
+
+def track(record, name):
+    url = urlsplit(record['url'])
+    stamp = parse_qs(url.query).get('lmt', [])
+    if (not re.fullmatch(r'[a-z0-9-]+\.googlevideo\.com', url.netloc) or url.path != '/videoplayback'
+            or url.scheme != 'https' or len(stamp) != 1 or not stamp[0].isdecimal()
+            or record.get('has_drm') or record.get('is_drc') or not record['format_id'].isdigit()):
+        raise ValueError('Unsupported representation')
+    return dict(name=name, format=record['format_id'], height=record.get('height'),
+                bytes=record['filesize'], modified=stamp[0], url=record['url'],
+                mime='audio/mp4' if name == 'audio' else 'video/mp4')
+
+
+def extract(ydl, request):
+    info = ydl.extract_info('https://www.youtube.com/watch?v=' + request['id'], download=False)
+    if (info['id'] != request['id'] or info['channel_id'] != request['channel']
+            or info.get('live_status') not in ('not_live', None) or info.get('is_live')):
+        raise ValueError('Unsupported video')
+    if info.get('requested_formats'):
+        video, audio = info['requested_formats']
+        tracks = [track(video, 'video'), track(audio, 'audio')]
+    else:
+        tracks = [track(info, 'media')]
+    return dict(id=info['id'], channel=info['channel_id'], title=info['title'],
+                description=info.get('description') or '', duration=info.get('duration'), tracks=tracks)
+
+
+def main():
+    request = json.load(sys.stdin)
+    opts = dict(quiet=True, no_warnings=True, noprogress=True, cachedir=False, noplaylist=True,
+                retries=0, extractor_retries=0, continuedl=False, nopart=True, updatetime=False,
+                format=FORMAT, check_formats=False, outtmpl='-', logtostderr=True)
+    with MediatedDL(opts) as ydl:
+        if sys.argv[1] == 'extract':
+            try:
+                result = extract(ydl, request)
+            except DownloadError as error:
+                if 'sign in' in str(error).lower():
+                    result = {'error': 'authentication'}
+                elif CoreRH.error:
+                    result = {'error': CoreRH.error}
+                else:
+                    raise
+            print(json.dumps(result))
+        elif sys.argv[1] == 'download':
+            CoreRH.media = dict(request, offset=0)
+            ydl.params['http_chunk_size'] = 10 << 20
+            ok, written = ydl.dl('-', dict(url=request['url'], protocol='https',
+                                          filesize=request['bytes'], format_id=request['format'],
+                                          ext='m4a' if request['name'] == 'audio' else 'mp4'))
+            if not ok or not written or CoreRH.media['offset'] != request['bytes']:
+                raise ValueError('Incomplete media download')
+        else:
+            raise ValueError('Unsupported action')
+
+
+if __name__ == '__main__':
+    # Never expose tool messages, signed URLs, or request data in helper events.
+    with socket.socket(fileno=int(os.environ['STASHD_HTTP_FD'])) as endpoint, endpoint.makefile('rwb') as wire:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+        main()

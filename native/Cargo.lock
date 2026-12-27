@@ -159,7 +159,7 @@ dependencies = [
 [[package]]
 name = "stashd-sdk"
 version = "0.1.0"
-source = "git+https://github.com/Lost-and-Fonds/stashd-rust-sdk.git?rev=b31c68a070afbe8ee54baeb9db222702e48bc655#b31c68a070afbe8ee54baeb9db222702e48bc655"
+source = "git+https://github.com/Lost-and-Fonds/stashd-rust-sdk.git?rev=55a7ba2d38fdb549ac9efde78a2be711a37b4c23#55a7ba2d38fdb549ac9efde78a2be711a37b4c23"
 dependencies = [
  "serde",
  "serde_json",

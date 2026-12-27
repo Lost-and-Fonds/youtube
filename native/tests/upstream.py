@@ -43,21 +43,28 @@ class Upstream:
         return f'''<feed xmlns="http://www.w3.org/2005/Atom" xmlns:yt="http://www.youtube.com/xml/schemas/2015">
             <yt:channelId>{CHANNEL[2:]}</yt:channelId><title>Offline channel</title>{entries}</feed>'''.encode()
 
-    def page(self, video):
+    def player(self, video):
         details = dict(videoId=video, channelId=CHANNEL, title=entry(video, self.changed)['title'],
                        shortDescription='Description for ' + video)
         if self.fault == 'wrong-video':
             details['videoId'] = SECOND
         formats = [dict(itag=itag, height=height, mimeType='video/mp4; codecs="avc1.42001E, mp4a.40.2"',
-                        url=f'https://{CDN}/videoplayback?id={video}&itag={itag}&sig=not-archival',
+                        url=f'https://{CDN}/videoplayback?id={video}&itag={itag}&sig=not-archival&lmt=1730000000000000',
                         contentLength=str(len(MEDIA[video])), lastModified='1730000000000000')
                    for itag, height in [(17, 144), (18, 360), (99, 2160)]]
         player = dict(playabilityStatus={'status': 'OK'}, videoDetails=details, streamingData={'formats': formats})
         if self.fault == 'login':
-            player = {'playabilityStatus': {'status': 'LOGIN_REQUIRED'}}
+            player = {'playabilityStatus': {'status': 'LOGIN_REQUIRED', 'reason': 'Sign in to confirm'}}
         elif self.tracks:
-            player['streamingData'] = {'adaptiveFormats': [{'itag': 134}, {'itag': 140}]}
-        return f'<html><script>var ytInitialPlayerResponse = {json.dumps(player)};</script></html>'.encode()
+            player['streamingData'] = {'adaptiveFormats': [
+                dict(itag=tag, mimeType=mime, contentLength=str(len(self.tracks[tag])),
+                     lastModified='1730000000000000', height=360 if tag == 134 else None,
+                     url=f'https://{CDN}/videoplayback?id={video}&itag={tag}&sig=not-archival&lmt=1730000000000000')
+                for tag, mime in [(134, 'video/mp4; codecs="avc1.42001E"'), (140, 'audio/mp4; codecs="mp4a.40.2"')]]}
+        return player
+
+    def page(self, video):
+        return f'<html><script>var ytInitialPlayerResponse = {json.dumps(self.player(video))};</script></html>'.encode()
 
     def get(self, host, path):
         url = urlsplit(path)
@@ -106,32 +113,37 @@ class Upstream:
             def do_POST(self):
                 assert self.headers['Host'] == self.server.expected_host == WEB
                 assert not self.headers.get('Authorization') and not self.headers.get('Cookie')
-                assert self.headers['Content-Type'] == 'application/json'
-                assert self.path == '/youtubei/v1/player?prettyPrint=false' and fixture.tracks
+                assert self.headers.get_content_type() == 'application/json'
+                assert urlsplit(self.path).path in ('/youtubei/v1/next', '/youtubei/v1/player')
                 request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-                assert request['videoId'] == VIDEO
+                assert request['videoId'] in fixture.videos
                 fixture.requests.append([WEB, self.path])
-                tracks = [dict(itag=tag, mimeType=mime, contentLength=str(len(fixture.tracks[tag])),
-                               lastModified='1730000000000000', height=360,
-                               url=f'https://{CDN}/videoplayback?id={VIDEO}&itag={tag}&sig=not-archival')
-                          for tag, mime in [(134, 'video/mp4; codecs="avc1.42001E"'), (140, 'audio/mp4; codecs="mp4a.40.2"')]]
-                details = dict(videoId=VIDEO, channelId=CHANNEL, title=entry(VIDEO, fixture.changed)['title'],
-                               shortDescription='Description for ' + VIDEO)
-                self.respond(200, 'application/json', json.dumps(dict(playabilityStatus={'status': 'OK'},
-                    videoDetails=details, streamingData={'adaptiveFormats': tracks})).encode())
+                self.respond(200, 'application/json', json.dumps(fixture.player(request['videoId'])).encode())
 
             def do_GET(self):
                 host = self.headers['Host']
                 assert host == self.server.expected_host
                 assert not self.headers.get('Authorization') and not self.headers.get('Cookie')
                 fixture.requests.append([host, self.path.split('&sig=')[0]])
-                self.respond(*fixture.get(host, self.path))
+                status, mime, body = fixture.get(host, self.path)
+                content_range = None
+                if host == CDN and fixture.tracks:
+                    unit, bounds = self.headers['Range'].split('=')
+                    start, end = map(int, bounds.split('-'))
+                    end = min(end, len(body) - 1)
+                    assert unit == 'bytes' and 0 <= start <= end
+                    status = 206
+                    content_range = f'bytes {start}-{end}/{len(body)}'
+                    body = body[start:end + 1]
+                self.respond(status, mime, body, content_range)
 
-            def respond(self, status, mime, body):
+            def respond(self, status, mime, body, content_range=None):
                 try:
                     self.send_response(status)
                     self.send_header('Content-Type', mime)
                     self.send_header('Content-Length', str(len(body)))
+                    if content_range:
+                        self.send_header('Content-Range', content_range)
                     self.end_headers()
                     self.wfile.write(body)
                 except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):
@@ -145,7 +157,8 @@ class Upstream:
                 Thread(target=server.serve_forever, daemon=True).start()
             try:
                 yield dict(origin='https://' + WEB, address='127.0.0.42', ca_pem=cert.read_text(),
-                           downloads={'https://' + CDN: '127.0.0.43'}, maximum_transfer_bytes=16 << 20)
+                           downloads={'https://' + CDN: '127.0.0.43'}, maximum_transfer_bytes=16 << 20,
+                           helper_http=['python3'])
             finally:
                 self.release.set()
                 web.shutdown()

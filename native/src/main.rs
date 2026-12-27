@@ -1,5 +1,5 @@
-//! Native Input adapter. YouTube parsing stays in the PHP provider; neither
-//! the parser nor the format selector needs (or receives) a network socket.
+//! Native Input adapter. Atom parsing and yt-dlp both stay offline;
+//! only Core performs network I/O.
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -10,8 +10,7 @@ use std::process::{Command, Stdio};
 const CHANNEL: &str = "https://www.youtube.com/channel/";
 const WATCH: &str = "https://www.youtube.com/watch?v=";
 const OBSERVATION: &str = "urn:stashd:youtube:atom:1";
-const PROVENANCE: &str = "urn:stashd:youtube:capture:1";
-const SELECTOR: &str = "64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf";
+const PROVENANCE: &str = "urn:stashd:youtube:capture:2";
 
 mod playback;
 use playback::Track;
@@ -24,23 +23,6 @@ struct Entry {
     channel: String,
     title: String,
     published: String,
-}
-
-#[derive(Deserialize)]
-struct Player {
-    title: String,
-    description: String,
-    formats: Vec<Format>,
-}
-
-#[derive(Deserialize, Serialize)]
-struct Format {
-    format_id: String,
-    height: u32,
-    ext: String,
-    url: String,
-    size: u64,
-    modified: String,
 }
 
 #[derive(Deserialize)]
@@ -81,12 +63,6 @@ fn parse<T: DeserializeOwned>(args: &[&str], document: &[u8]) -> Result<T> {
         .map_err(unavailable)?;
     let sent = child.stdin.take().expect("piped stdin").write_all(document);
     let output = child.wait_with_output().map_err(unavailable)?;
-    if output.status.code() == Some(3) {
-        return Err(PluginError::Authentication(PluginErrorDetail {
-            message: "YouTube requires sign-in".into(),
-            retryable: false,
-        }));
-    }
     if !output.status.success() || sent.is_err() {
         return Err(invalid("Invalid YouTube document"));
     }
@@ -175,28 +151,29 @@ impl Input for YouTube {
         if facet.schema != OBSERVATION
             || entry.id != item.id
             || !identifier(&entry.id, 11)
+            || !entry.channel.starts_with("UC")
+            || !identifier(&entry.channel, 24)
             || item.reference != format!("{WATCH}{}", entry.id)
         {
             return Err(invalid("Video identity changed"));
         }
-        let page = host.get(item.reference.clone(), 8 << 20)?;
-        let watch: Player = parse(&["player", &entry.id, &entry.channel], &page)?;
-        let adaptive = watch.formats.is_empty();
-        let player = if adaptive {
-            playback::adaptive(host, &entry, &watch)?
-        } else {
-            watch
-        };
-        let tracks = select(host, &entry.id, &player, adaptive)?;
-        let declarations = declarations(&tracks)?;
+        let selection = playback::select(host, &entry)?;
+        let tracks = &selection.tracks;
+        let declarations = declarations(tracks)?;
         if declarations.len() > params.request.maximum_changes_per_update as usize {
             return Err(invalid("Capture exceeds the update bound"));
         }
-        let provenance = playback::provenance(&entry, &item.reference, &tracks);
+        let provenance = playback::provenance(&entry, &item.reference, tracks);
         // Never persist expiring, potentially signed CDN URLs. Identify the
         // representation by video, itag, modification stamp and exact length.
-        let edition = json!([provenance, entry, player.title, player.description]);
-        let basis = format!("youtube/1/{:x}", Sha256::digest(edition.to_string()));
+        let edition = json!([
+            provenance,
+            entry,
+            selection.title,
+            selection.description,
+            selection.duration
+        ]);
+        let basis = format!("youtube/2/{:x}", Sha256::digest(edition.to_string()));
         let mut position = params.request.position;
         let accepted = match params.request.intent {
             AcquisitionIntent::New => {
@@ -221,16 +198,16 @@ impl Input for YouTube {
             }],
         };
         for track in tracks {
-            if accepted.contains(&key(track.name)) {
+            if accepted.contains(&key(&track.name)) {
                 continue;
             }
-            host.checkpoint_get(
-                part(track.name, track.mime, track.format.size),
-                track.format.url.clone(),
-                |mime, bytes| {
-                    mime.is_some_and(|v| v.split(';').next() == Some(track.mime))
-                        && bytes.get(4..8) == Some(b"ftyp")
-                },
+            let input =
+                serde_json::to_vec(track).map_err(|_| invalid("Invalid download record"))?;
+            host.checkpoint_helper(
+                part(&track.name, &track.mime, track.bytes),
+                "python3",
+                playback::DOWNLOAD,
+                &input,
             )?;
         }
         if !accepted.contains(&key("metadata")) {
@@ -241,12 +218,13 @@ impl Input for YouTube {
             let response = host.get(embed_url, 128 << 10)?;
             let embed: Embed = serde_json::from_slice(&response)
                 .map_err(|_| invalid("Invalid oEmbed metadata"))?;
-            if embed.title != player.title || embed.author_name.trim().is_empty() {
+            if embed.title != selection.title || embed.author_name.trim().is_empty() {
                 return Err(invalid("Inconsistent video metadata"));
             }
             let bytes = json!({
-                "source": provenance, "feed": entry, "title": player.title,
-                "description": player.description, "author": embed.author_name,
+                "source": provenance, "feed": entry, "title": selection.title,
+                "description": selection.description, "author": embed.author_name,
+                "duration": selection.duration,
             })
             .to_string();
             host.checkpoint(
@@ -282,46 +260,6 @@ impl Input for YouTube {
     }
 }
 
-fn select<'a>(
-    host: &mut Host<'_, '_>,
-    id: &str,
-    player: &'a Player,
-    adaptive: bool,
-) -> Result<Vec<Track<'a>>> {
-    let binary = std::fs::read("/usr/bin/yt-dlp").map_err(|_| invalid("Missing selector"))?;
-    if format!("{:x}", Sha256::digest(binary)) != SELECTOR {
-        return Err(invalid("Unexpected selector build"));
-    }
-    let info = json!({
-        "id": id, "title": player.title, "extractor": "youtube", "formats": playback::formats(player, adaptive),
-    });
-    let selected = host.filter(
-        "yt-dlp",
-        &[
-            "--ignore-config",
-            "--no-plugin-dirs",
-            "--load-info-json",
-            "-",
-            "--simulate",
-            "--no-check-formats",
-            "--print",
-            "format_id",
-            "-f",
-            if adaptive {
-                "bestvideo[ext=mp4][height<=720]+bestaudio[ext=m4a]"
-            } else {
-                "best[ext=mp4][height<=1080]"
-            },
-        ],
-        info.to_string().as_bytes(),
-        128,
-    )?;
-    let selected = std::str::from_utf8(&selected)
-        .map_err(|_| invalid("Invalid format selection"))?
-        .trim();
-    playback::tracks(player, adaptive, selected)
-}
-
 fn diagnostic(message: &str) -> OutcomeDiagnostic {
     OutcomeDiagnostic {
         message: message.into(),
@@ -341,11 +279,11 @@ fn key(name: &str) -> ComponentKey {
     }
 }
 
-fn declarations(tracks: &[Track<'_>]) -> Result<Vec<ExpectationChange>> {
+fn declarations(tracks: &[Track]) -> Result<Vec<ExpectationChange>> {
     use ExpectationChange::*;
     let size = tracks
         .iter()
-        .try_fold(0u64, |sum, track| sum.checked_add(track.format.size))
+        .try_fold(0u64, |sum, track| sum.checked_add(track.bytes))
         .ok_or_else(|| invalid("Media size overflow"))?;
     let mut changes = vec![DeclareAsset(AssetExpectation {
         asset_key: "media".into(),
@@ -353,8 +291,8 @@ fn declarations(tracks: &[Track<'_>]) -> Result<Vec<ExpectationChange>> {
     })];
     changes.extend(tracks.iter().map(|track| {
         DeclareComponent(ComponentExpectation {
-            key: key(track.name),
-            exact_bytes: Some(DecimalU64(track.format.size)),
+            key: key(&track.name),
+            exact_bytes: Some(DecimalU64(track.bytes)),
         })
     }));
     changes.extend([
@@ -382,7 +320,7 @@ fn resume(
     if saved != basis {
         host.confirm(
             saved.clone(),
-            SourceCompatibility::Changed(diagnostic("Player or format changed")),
+            SourceCompatibility::Changed(diagnostic("Video, metadata or format changed")),
         )?;
         return Err(invalid("Incompatible representation"));
     }
