@@ -16,17 +16,26 @@ On 27 December 2026 the local run `run9` passed with provider `5b790365e0dbf618e
 
 The verifier checked two Items and four Assets, including historical exports after a title correction. After worker death, two Attempts shared one media download and the same custody receipt. Cancellation drained the guest and helper processes. A missing grant, mismatched video identity, disguised HTML and short media each failed without publication. All upstream responses came from loopback, not YouTube.
 
-## Reproduce offline
+## Build the development package
 
-Check out the component commits separately. Define `CORE`, `SDK`, `YOUTUBE` as absolute paths and `WORK` as an existing private disposable directory outside them on supported local storage. The local development pins are Core `0f4467588027d38acec80023db3a3f2c9eb2c0f7` (after PR #28) and SDK `18320514b994c2d86eddb262f4454db8379a1ced` (after `b64e9d4`). The SDK has not been published. `package.sh` requires a clean pinned SDK and passes its location only at build time. Use cached Cargo dependencies, Linux, user-systemd delegated cgroups, Bubblewrap ≥0.10, `psql`, Podman with `docker.io/library/postgres:19.0-alpine` already present, Python 3, OpenSSL, `/usr/bin/php` 8.5 with DOM and libxml ≥2.13 under `-n`, and yt-dlp 2026.12.12 SHA-256 `64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf`. The fixture binds **only** `127.0.0.42:443` and `127.0.0.43:443`; both need to be available to the unprivileged test account. It generates a private TLS certificate per run; no system trust or DNS changes. Do not run as root or change host settings for the test.
+The fixture used [SDK source `1832051`](https://github.com/Lost-and-Fonds/stashd-rust-sdk/commit/18320514b994c2d86eddb262f4454db8379a1ced) via a local Cargo patch. The current manifest pins that **same source** directly from Git, not a crates.io SDK release. No sibling repository is required to build. From `native/`, with Rust, Cargo, `jq` and GNU coreutils, choose an existing private `WORK` directory and a new output path:
+
+```sh
+cargo fetch --locked
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+./package.sh "$WORK/package"
+```
+
+After fetching, use `CARGO_NET_OFFLINE=true` to build from cache. The script records the resolved SDK commit in `sdk.commit`. It stages only the native executable, manifest, two PHP files and that provenance record.
+
+## Reproduce the controlled channel run
+
+For the integration test only, set `CORE` to an absolute checkout of Core `0f4467588027d38acec80023db3a3f2c9eb2c0f7` (after PR #28). Use the package built above and a private disposable directory on supported local storage. Requirements: Linux, user-systemd delegated cgroups, Bubblewrap ≥0.10, `psql`, Podman with `docker.io/library/postgres:19.0-alpine` already present, Python 3, OpenSSL, `/usr/bin/php` 8.5 with DOM and libxml ≥2.13 under `-n`, and yt-dlp 2026.12.12 SHA-256 `64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf`. The fixture binds **only** `127.0.0.42:443` and `127.0.0.43:443`; both need to be available to the unprivileged test account. It generates a private TLS certificate per run; no system trust or DNS changes. Do not run as root or change host settings for the test.
 
 ```sh
 (cd "$CORE" && cargo build --locked --features custody-fault-injection)
-cd "$YOUTUBE/native"
 /usr/bin/php -n parser_test.php
-cargo fmt --check
-cargo clippy --locked --all-targets --config "patch.crates-io.stashd-sdk.path='$SDK'" -- -D warnings
-./package.sh "$SDK" 18320514b994c2d86eddb262f4454db8379a1ced "$WORK/package"
 systemd-run --user --unit "stashd-capacity-channel-$RANDOM" --wait --pipe --collect \
   --property=Delegate=yes --property=DelegateSubgroup=supervisor --working-directory="$PWD" \
   /usr/bin/python3 -B tests/channel.py "$CORE" "$WORK/package" "$WORK/proof"
@@ -37,3 +46,9 @@ systemd-run --user --unit "stashd-capacity-channel-$RANDOM" --wait --pipe --coll
 The database is removed on exit. Keep the new proof directory private: it contains a disposable plugin store, grants, proof Vault, independent `asset:export` copies and witnesses. `install.json` records the exact artifact identity. `initial`, `repeat`, `edited` JSON record receipts and pins. Fresh v0.20 captures have distinct transactions and v1/v2/v3 pins even when the content is unchanged; unchanged file digests reuse physical OCFL payloads. Reconciliation of the same transaction is idempotent. The harness verifies both historical versions and corrected metadata, and computes the source and producer bindings independently.
 
 `cancel.json` observes guest and helper descendants at the Core helper-start fault barrier, then normal Operations cancellation and cgroup drain. `denied.json` withholds the CDN grant, `wrong-video.json` changes the player identity, `not-media.json` returns HTML with the expected MIME type and length, and `short.json` serves one byte less than the player declared. All four must fail without an acceptance, settlement, result or inventory change. Failed Assignments are explicitly cancelled **after** the failed state is recorded to permit the next Run. For `recovery.json` the harness kills the actual worker when the post-checkpoint oEmbed request arrives. It asks the custody authority to collect abandoned staging allocations, verifies that accepted bytes and receipt survive, waits out both real leases, then checks the original media receipt, single media request, replacement Attempt and v4 export. `requests.json` records loopback activity. This is a process-death proof only; not an abrupt restart, live archive, deployment qualification or throughput test.
+
+## Distribution boundary
+
+Use the existing [Stashd packer](https://github.com/Lost-and-Fonds/stashd-packaging/tree/9976c13a4b1a101a97792b927c32a509a6a3f4bc) on the staged directory, not the repository or the PHP OCI builder. For a matching Linux amd64 build, `stashd-pack "$WORK/package" linux-amd64 "$WORK/layout"` creates a **local** OCI layout. Use the packer's pinned umoci 0.6.0 and ORAS 1.3.3. The OCI manifest digest identifies the transport artifact; Core's package revision identifies the unpacked tree. They are not interchangeable. Core currently installs a directory, not an OCI reference.
+
+Before native distribution, verify the released SDK dependency, platform binaries and host requirements (including PHP extensions under `-n` and the approved selector), preserve licences and build inputs, and verify the unpacked package against the intended host. Keep revision-specific operator grants outside the image. The existing `v*` publishing workflow targets the PHP package; do not use it to tag a native build.

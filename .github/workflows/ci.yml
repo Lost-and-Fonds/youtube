@@ -1,6 +1,30 @@
 name: CI
 on: [push, pull_request]
 jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo fetch --locked
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Stage the locked native package without a sibling checkout
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: |
+          ./package.sh "$RUNNER_TEMP/package"
+          cd "$RUNNER_TEMP/package"
+          test -x youtube-input
+          test "$(cat sdk.commit)" = 18320514b994c2d86eddb262f4454db8379a1ced
+          test "$(jq -er '.components.input.artifact' stashd-plugin.json)" = youtube-input
   php:
     runs-on: ubuntu-latest
     steps:
