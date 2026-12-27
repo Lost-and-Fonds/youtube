@@ -1,0 +1,6 @@
+{
+  "id": "youtube",
+  "version": "0.1.0",
+  "contract": "stashd:plugin@0.20.0",
+  "components": {"input": {"world": "input-world", "artifact": "youtube-input"}}
+}
