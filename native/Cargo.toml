@@ -5,8 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-# Unreleased guest SDK: pin the source exercised by the channel fixture.
-stashd-sdk = { git = "https://github.com/Lost-and-Fonds/stashd-rust-sdk.git", rev = "18320514b994c2d86eddb262f4454db8379a1ced" }
+stashd-sdk = "=0.1.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
