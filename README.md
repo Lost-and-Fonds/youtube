@@ -1,9 +1,9 @@
 # Stashd YouTube plugin
 
-This branch targets the [maintained PHP host](https://github.com/Lost-and-Fonds/stashd-core-php).
-Its manifest and PHP SDK dependencies describe that plugin generation.
-Compatibility with the [Rust host's native profile](https://github.com/Lost-and-Fonds/stashd/blob/main/docs/acquisition-v020.md)
-requires a separate port and integration proof.
+The root Composer project and `stashd-plugin/` target the [maintained PHP host](https://github.com/Lost-and-Fonds/stashd-core-php).
+The separate [native channel Input and fixture proof](native/README.md) target
+Rust Core's v0.20 profile. They do not use the PHP host's manifest or SDK.
+The features and distribution instructions below describe the PHP-host plugin only.
 
 `stashd/youtube` provides a YouTube Input for Stashd. It accepts channel,
 handle, playlist, video, Shorts, mobile, and YouTube Music URLs, discovers

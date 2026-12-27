@@ -1,6 +1,59 @@
 name: CI
 on: [push, pull_request]
 jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo fetch --locked
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Stage the locked native package without a sibling checkout
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: |
+          ./package.sh "$RUNNER_TEMP/package"
+          cd "$RUNNER_TEMP/package"
+          test -x youtube-input
+          test "$(cat sdk.commit)" = dc235b65f446ee0642b920f61a515bdbfa911389
+          test "$(jq -er '.components.input.artifact' stashd-plugin.json)" = youtube-input
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Lost-and-Fonds/stashd-packaging
+          ref: 9976c13a4b1a101a97792b927c32a509a6a3f4bc
+          path: packaging-ci
+          persist-credentials: false
+      - name: Verify packaging tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP"
+          gh release download v0.6.0 -R opencontainers/umoci -p umoci.linux.amd64
+          echo 'b51c267ec394499e42c6fde47f240b7b7dba57ea49df0b5acd304378b82a3b71  umoci.linux.amd64' | sha256sum -c -
+          chmod 0500 umoci.linux.amd64
+          gh release download v1.3.3 -R oras-project/oras -p oras_1.3.3_linux_amd64.tar.gz
+          echo '9ce999f8d2de03fc03968b29d743077a58783e545e5eaa53917ca177352d0e59  oras_1.3.3_linux_amd64.tar.gz' | sha256sum -c -
+          tar -xzf oras_1.3.3_linux_amd64.tar.gz oras
+      - name: Round-trip the native layout locally without publishing
+        run: |
+          cd "$RUNNER_TEMP"
+          export STASHD_UMOCI_BINARY="$PWD/umoci.linux.amd64" STASHD_ORAS_BINARY="$PWD/oras"
+          pack="$GITHUB_WORKSPACE/packaging-ci/stashd-pack"
+          digest=$("$pack" package linux-amd64 layout)
+          test "$("$pack" package linux-amd64 repeat)" = "$digest"
+          ./oras cp --from-oci-layout --to-oci-layout "layout@$digest" checked:stashd
+          test "$(./oras resolve --oci-layout checked:stashd)" = "$digest"
+          ./umoci.linux.amd64 unpack --rootless --image checked:stashd bundle
+          diff -qr package bundle/rootfs
+          test -x bundle/rootfs/youtube-input
   php:
     runs-on: ubuntu-latest
     steps:
