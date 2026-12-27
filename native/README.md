@@ -2,6 +2,10 @@
 
 This is a **bounded public-channel port** for `stashd:plugin@0.20.0`, not a release of the Composer plugin. The Rust guest uses `stashd-sdk` and the released `stashd-protocol` 0.1.0. PHP 8.5 parses the provider documents inside the guest sandbox. No PHP SDK, Core implementation or local repository is part of the installed package.
 
+## Implemented profile and next direction
+
+This branch extends the integrated interoperability proof. Follow the [PHP/native behavioural reconciliation](RECONCILIATION.md): delegate extraction, selection and actual downloading to yt-dlp through host-approved helpers while retaining v0.20 custody. The direct-download experiments below are historical evidence, not the intended downloader.
+
 ## Behaviour and live gate
 
 - Select `https://www.youtube.com/channel/UC…` with the canonical channel ID, component `input` and producer namespace `youtube.com/channel-uploads-v1`. The probe and resolution are local. Discovery commits one bounded Atom window; **indeterminate** coverage is intentional. Neither Complete nor Refresh proves the feed contains the whole channel. No enumeration beyond that window, handle resolution, filtering, captions, artwork, authentication, live streams or segmented/adaptive formats are promised.
