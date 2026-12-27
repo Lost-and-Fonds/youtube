@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import signal
+import subprocess
 import sys
 import time
 
@@ -73,7 +74,7 @@ def install(url, deployment, policy):
     configured = reply(env, 'input:create-external', *selected, BASE + '/channel/' + CHANNEL, '--producer-namespace', DOMAIN)
     assert configured['resolved'] == CHANNEL and configured['revision'] == revision
     sdk = (PACKAGE / 'sdk.commit').read_text().strip()
-    assert sdk == 'dc235b65f446ee0642b920f61a515bdbfa911389'  # published stashd-sdk 0.1.0
+    assert sdk == 'b31c68a070afbe8ee54baeb9db222702e48bc655'
     tools = {name: hashlib.sha256(Path('/usr/bin', name).read_bytes()).hexdigest()
              for name in ('php', 'yt-dlp')}
     assert tools['yt-dlp'] == SELECTOR
@@ -282,7 +283,7 @@ def negatives(vault, source, upstream, group, grant, policy):
     upstream.videos = [VIDEO]
     before = {p: p.read_bytes() for p in vault.root.glob('*/*/*/inventory.json')}
     assert len(before) == 6  # two Items, four Assets
-    for fault in ['cancel', 'denied', 'wrong-video', 'not-media', 'short']:
+    for fault in ['cancel', 'denied', 'login', 'wrong-video', 'not-media', 'short']:
         upstream.fault = fault
         run, _ = discover(vault, source, upstream, fault)
         row = one(vault, run)
@@ -325,6 +326,9 @@ def negatives(vault, source, upstream, group, grant, policy):
         assert any(path.startswith('/watch?') for _, path in upstream.requests[start:])
         assert sum(host == CDN for host, _ in upstream.requests[start:]) == (fault in {'short', 'not-media'})
         assert not any(path.startswith('/oembed?') for _, path in upstream.requests[start:])
+        if fault == 'login':
+            assert 'authentication' in final['error']
+            assert upstream.requests[start:] == [[WEB, '/watch?v=' + VIDEO]]
         assert not any(e['kind'] in ['accept', 'settle-acquisition'] for e in decisions(vault, scope))
         assert before == {p: p.read_bytes() for p in vault.root.glob('*/*/*/inventory.json')}
         if expected == 'failed':
@@ -332,6 +336,57 @@ def negatives(vault, source, upstream, group, grant, policy):
             cli(env, 'operations:cancel', assignment)
             assert one(vault, run)['result'] is None
         print('PASS', fault, final['error'], flush=True)
+
+
+def adaptive(vault, source, upstream):
+    # Split the synthetic clip without transcoding, never use a networked helper.
+    for tag, stream in [(134, 'v'), (140, 'a')]:
+        path = ROOT / f'{tag}.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-i', 'pipe:0', '-map', '0:' + stream,
+                        '-c', 'copy', str(path)], input=MEDIA[VIDEO], check=True)
+        upstream.tracks[tag] = path.read_bytes()
+    prior = {}
+    for label in ['split', 'split-repeat']:
+        start = len(upstream.requests)
+        run, observed = discover(vault, source, upstream, label)
+        reply(vault.env, 'operations:work')
+        row = one(vault, run)
+        assert row['status'] == 'preserved', row
+        item = row['result']['item']
+        document = reply(vault.env, 'item:inspect', item['object_id'], item['version'])
+        assert document['uri'] == observed[digest(VIDEO)]['item_uri']
+        pins = {pin['object_id']: pin['version'] for pin in document['pins']}
+        assert len(pins) == 2 and set(pins.values()) == {item['version']}
+        capture = document['metadata']['stashd.custody.capture']
+        receipts = [e['accepted']['receipt'] for e in decisions(vault, row['id']) if e['kind'] == 'accept']
+        assert len(receipts) == len(capture['components']) == 3
+        components = {c['key']['component']: c for c in capture['components']}
+        assert components['video']['asset_id'] == components['audio']['asset_id'] != components['metadata']['asset_id']
+        for name, tag in [('video', 134), ('audio', 140), ('metadata', None)]:
+            c = components[name]
+            asset = c['asset_id']
+            version = pins[asset]
+            physical_state = physical(vault.root, asset, version)
+            path = ROOT / 'exports' / f'{label}-{name}'
+            reply(vault.env, 'asset:export', asset, version, c['file'], str(path))
+            data = path.read_bytes()
+            receipt, = [r for r in receipts if r['id'] == c['receipt']]
+            assert sha512(data) == c['sha512'] == receipt['evidence']['digest']
+            assert receipt['key'] == c['key'] and receipt['evidence']['size'] == len(data)
+            assert physical_state['versions'][version]['state'][c['sha512']] == [c['file']]
+            assert len(physical_state['manifest'][c['sha512']]) == 1
+            assert prior.setdefault(name, (asset, data)) == (asset, data)
+            if tag:
+                assert data == upstream.tracks[tag]
+            else:
+                metadata = json.loads(data)
+                assert metadata['source']['video'] == VIDEO and metadata['source']['channel'] == CHANNEL
+                assert metadata['source']['tracks']['audio']['format'] == '140'
+                assert metadata['source']['tracks']['video']['format'] == '134'
+                assert b'not-archival' not in data
+        assert [h for h, _ in upstream.requests[start:]] == [WEB, WEB, WEB, CDN, CDN, WEB]
+        save(label, dict(row=row, item=document))
+    print('PASS adaptive track exports, exact metadata, three receipts and unchanged payload reuse', flush=True)
 
 
 def main():
@@ -352,6 +407,7 @@ def main():
                 history(vault, sql, source, upstream)
                 negatives(vault, source, upstream, group, grant, policy)
                 interruption(vault, sql, source, upstream, group)
+                adaptive(vault, source, upstream)
                 assert not list((vault.journal / 'prepared').iterdir())
                 revision = revision_of(PACKAGE)
                 assert revision == revision_of(ROOT / 'store' / revision)

@@ -32,6 +32,7 @@ class Upstream:
         self.changed = False
         self.fault = None
         self.requests = []
+        self.tracks = {}
         self.ack = Event()
         self.release = Event()
 
@@ -40,7 +41,7 @@ class Upstream:
             <title>{escape(entry(v, self.changed)['title'])}</title><published>{PUBLISHED}</published></entry>'''
                           for v in self.videos)
         return f'''<feed xmlns="http://www.w3.org/2005/Atom" xmlns:yt="http://www.youtube.com/xml/schemas/2015">
-            <yt:channelId>{CHANNEL}</yt:channelId><title>Offline channel</title>{entries}</feed>'''.encode()
+            <yt:channelId>{CHANNEL[2:]}</yt:channelId><title>Offline channel</title>{entries}</feed>'''.encode()
 
     def page(self, video):
         details = dict(videoId=video, channelId=CHANNEL, title=entry(video, self.changed)['title'],
@@ -52,6 +53,10 @@ class Upstream:
                         contentLength=str(len(MEDIA[video])), lastModified='1730000000000000')
                    for itag, height in [(17, 144), (18, 360), (99, 2160)]]
         player = dict(playabilityStatus={'status': 'OK'}, videoDetails=details, streamingData={'formats': formats})
+        if self.fault == 'login':
+            player = {'playabilityStatus': {'status': 'LOGIN_REQUIRED'}}
+        elif self.tracks:
+            player['streamingData'] = {'adaptiveFormats': [{'itag': 134}, {'itag': 140}]}
         return f'<html><script>var ytInitialPlayerResponse = {json.dumps(player)};</script></html>'.encode()
 
     def get(self, host, path):
@@ -61,6 +66,10 @@ class Upstream:
             return 200, 'application/atom+xml', self.feed()
         if host == WEB and url.path == '/watch' and query.get('v', [''])[0] in self.videos:
             return 200, 'text/html', self.page(query['v'][0])
+        if host == CDN and self.tracks and url.path == '/videoplayback':
+            assert query['id'] == [VIDEO] and query['sig'] == ['not-archival']
+            tag = int(query['itag'][0])
+            return 200, 'video/mp4' if tag == 134 else 'audio/mp4', self.tracks[tag]
         if host == CDN and url.path == '/videoplayback' and query.get('itag') == ['18']:
             if query.get('sig') != ['not-archival']:
                 return 403, 'text/plain', b'missing fixture signature'
@@ -94,12 +103,31 @@ class Upstream:
             def log_message(self, *args):
                 pass
 
+            def do_POST(self):
+                assert self.headers['Host'] == self.server.expected_host == WEB
+                assert not self.headers.get('Authorization') and not self.headers.get('Cookie')
+                assert self.headers['Content-Type'] == 'application/json'
+                assert self.path == '/youtubei/v1/player?prettyPrint=false' and fixture.tracks
+                request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                assert request['videoId'] == VIDEO
+                fixture.requests.append([WEB, self.path])
+                tracks = [dict(itag=tag, mimeType=mime, contentLength=str(len(fixture.tracks[tag])),
+                               lastModified='1730000000000000', height=360,
+                               url=f'https://{CDN}/videoplayback?id={VIDEO}&itag={tag}&sig=not-archival')
+                          for tag, mime in [(134, 'video/mp4; codecs="avc1.42001E"'), (140, 'audio/mp4; codecs="mp4a.40.2"')]]
+                details = dict(videoId=VIDEO, channelId=CHANNEL, title=entry(VIDEO, fixture.changed)['title'],
+                               shortDescription='Description for ' + VIDEO)
+                self.respond(200, 'application/json', json.dumps(dict(playabilityStatus={'status': 'OK'},
+                    videoDetails=details, streamingData={'adaptiveFormats': tracks})).encode())
+
             def do_GET(self):
                 host = self.headers['Host']
                 assert host == self.server.expected_host
                 assert not self.headers.get('Authorization') and not self.headers.get('Cookie')
                 fixture.requests.append([host, self.path.split('&sig=')[0]])
-                status, mime, body = fixture.get(host, self.path)
+                self.respond(*fixture.get(host, self.path))
+
+            def respond(self, status, mime, body):
                 try:
                     self.send_response(status)
                     self.send_header('Content-Type', mime)

@@ -159,8 +159,7 @@ dependencies = [
 [[package]]
 name = "stashd-sdk"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a5b8457f648a08ed1eb73c1457a01cd11f7de65160f65bd7e3adde312b9b0095"
+source = "git+https://github.com/Lost-and-Fonds/stashd-rust-sdk.git?rev=b31c68a070afbe8ee54baeb9db222702e48bc655#b31c68a070afbe8ee54baeb9db222702e48bc655"
 dependencies = [
  "serde",
  "serde_json",

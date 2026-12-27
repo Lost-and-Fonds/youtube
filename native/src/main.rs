@@ -13,6 +13,9 @@ const OBSERVATION: &str = "urn:stashd:youtube:atom:1";
 const PROVENANCE: &str = "urn:stashd:youtube:capture:1";
 const SELECTOR: &str = "64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf";
 
+mod playback;
+use playback::Track;
+
 struct YouTube;
 
 #[derive(Deserialize, Serialize)]
@@ -78,6 +81,12 @@ fn parse<T: DeserializeOwned>(args: &[&str], document: &[u8]) -> Result<T> {
         .map_err(unavailable)?;
     let sent = child.stdin.take().expect("piped stdin").write_all(document);
     let output = child.wait_with_output().map_err(unavailable)?;
+    if output.status.code() == Some(3) {
+        return Err(PluginError::Authentication(PluginErrorDetail {
+            message: "YouTube requires sign-in".into(),
+            retryable: false,
+        }));
+    }
     if !output.status.success() || sent.is_err() {
         return Err(invalid("Invalid YouTube document"));
     }
@@ -171,13 +180,19 @@ impl Input for YouTube {
             return Err(invalid("Video identity changed"));
         }
         let page = host.get(item.reference.clone(), 8 << 20)?;
-        let player: Player = parse(&["player", &entry.id, &entry.channel], &page)?;
-        let format = select(host, &entry.id, &player)?;
-        let provenance = json!({
-            "channel": entry.channel, "video": entry.id, "reference": item.reference,
-            "format": format.format_id, "height": format.height, "last_modified": format.modified,
-            "bytes": format.size, "selector_sha256": SELECTOR,
-        });
+        let watch: Player = parse(&["player", &entry.id, &entry.channel], &page)?;
+        let adaptive = watch.formats.is_empty();
+        let player = if adaptive {
+            playback::adaptive(host, &entry, &watch)?
+        } else {
+            watch
+        };
+        let tracks = select(host, &entry.id, &player, adaptive)?;
+        let declarations = declarations(&tracks)?;
+        if declarations.len() > params.request.maximum_changes_per_update as usize {
+            return Err(invalid("Capture exceeds the update bound"));
+        }
+        let provenance = playback::provenance(&entry, &item.reference, &tracks);
         // Never persist expiring, potentially signed CDN URLs. Identify the
         // representation by video, itag, modification stamp and exact length.
         let edition = json!([provenance, entry, player.title, player.description]);
@@ -188,7 +203,7 @@ impl Input for YouTube {
                 position = host.update(ExpectationUpdate {
                     base_revision: position.scope_revision,
                     capture_basis: Some(basis),
-                    changes: declarations(format.size),
+                    changes: declarations,
                     continuation: ContinuationUpdate::Keep,
                 })?;
                 Vec::new()
@@ -205,12 +220,15 @@ impl Input for YouTube {
                 json: provenance.to_string(),
             }],
         };
-        if !accepted.contains(&key("media")) {
+        for track in tracks {
+            if accepted.contains(&key(track.name)) {
+                continue;
+            }
             host.checkpoint_get(
-                part("media", "video/mp4", format.size),
-                format.url.clone(),
+                part(track.name, track.mime, track.format.size),
+                track.format.url.clone(),
                 |mime, bytes| {
-                    mime.is_some_and(|v| v.split(';').next() == Some("video/mp4"))
+                    mime.is_some_and(|v| v.split(';').next() == Some(track.mime))
                         && bytes.get(4..8) == Some(b"ftyp")
                 },
             )?;
@@ -264,13 +282,18 @@ impl Input for YouTube {
     }
 }
 
-fn select<'a>(host: &mut Host<'_, '_>, id: &str, player: &'a Player) -> Result<&'a Format> {
+fn select<'a>(
+    host: &mut Host<'_, '_>,
+    id: &str,
+    player: &'a Player,
+    adaptive: bool,
+) -> Result<Vec<Track<'a>>> {
     let binary = std::fs::read("/usr/bin/yt-dlp").map_err(|_| invalid("Missing selector"))?;
     if format!("{:x}", Sha256::digest(binary)) != SELECTOR {
         return Err(invalid("Unexpected selector build"));
     }
     let info = json!({
-        "id": id, "title": player.title, "extractor": "youtube", "formats": player.formats,
+        "id": id, "title": player.title, "extractor": "youtube", "formats": playback::formats(player, adaptive),
     });
     let selected = host.filter(
         "yt-dlp",
@@ -284,7 +307,11 @@ fn select<'a>(host: &mut Host<'_, '_>, id: &str, player: &'a Player) -> Result<&
             "--print",
             "format_id",
             "-f",
-            "best[ext=mp4][height<=1080]",
+            if adaptive {
+                "bestvideo[ext=mp4][height<=720]+bestaudio[ext=m4a]"
+            } else {
+                "best[ext=mp4][height<=1080]"
+            },
         ],
         info.to_string().as_bytes(),
         128,
@@ -292,11 +319,7 @@ fn select<'a>(host: &mut Host<'_, '_>, id: &str, player: &'a Player) -> Result<&
     let selected = std::str::from_utf8(&selected)
         .map_err(|_| invalid("Invalid format selection"))?
         .trim();
-    player
-        .formats
-        .iter()
-        .find(|f| f.format_id == selected && f.height <= 1080 && f.size > 0)
-        .ok_or_else(|| invalid("No supported MP4 representation"))
+    playback::tracks(player, adaptive, selected)
 }
 
 fn diagnostic(message: &str) -> OutcomeDiagnostic {
@@ -308,22 +331,33 @@ fn diagnostic(message: &str) -> OutcomeDiagnostic {
 
 fn key(name: &str) -> ComponentKey {
     ComponentKey {
-        asset_key: name.into(),
+        asset_key: if name == "metadata" {
+            "metadata"
+        } else {
+            "media"
+        }
+        .into(),
         component_key: name.into(),
     }
 }
 
-fn declarations(size: u64) -> Vec<ExpectationChange> {
+fn declarations(tracks: &[Track<'_>]) -> Result<Vec<ExpectationChange>> {
     use ExpectationChange::*;
-    vec![
-        DeclareAsset(AssetExpectation {
-            asset_key: "media".into(),
-            size: ExpectedSize::Exact(DecimalU64(size)),
-        }),
+    let size = tracks
+        .iter()
+        .try_fold(0u64, |sum, track| sum.checked_add(track.format.size))
+        .ok_or_else(|| invalid("Media size overflow"))?;
+    let mut changes = vec![DeclareAsset(AssetExpectation {
+        asset_key: "media".into(),
+        size: ExpectedSize::Exact(DecimalU64(size)),
+    })];
+    changes.extend(tracks.iter().map(|track| {
         DeclareComponent(ComponentExpectation {
-            key: key("media"),
-            exact_bytes: Some(DecimalU64(size)),
-        }),
+            key: key(track.name),
+            exact_bytes: Some(DecimalU64(track.format.size)),
+        })
+    }));
+    changes.extend([
         DeclareAsset(AssetExpectation {
             asset_key: "metadata".into(),
             size: ExpectedSize::Unknown(diagnostic("oEmbed not yet observed")),
@@ -332,7 +366,8 @@ fn declarations(size: u64) -> Vec<ExpectationChange> {
             key: key("metadata"),
             exact_bytes: None,
         }),
-    ]
+    ]);
+    Ok(changes)
 }
 
 fn resume(
@@ -353,8 +388,8 @@ fn resume(
     }
     let mut cursor = None;
     let mut accepted = Vec::new();
-    // This profile declares exactly two assets with one component each.
-    for _ in 0..4 {
+    // Two assets, one or two media components and the metadata component.
+    for _ in 0..5 {
         let page = host.state(cursor, 1)?;
         if &page.position != position || page.entries.len() != 1 {
             return Err(invalid("Stale recovery snapshot"));

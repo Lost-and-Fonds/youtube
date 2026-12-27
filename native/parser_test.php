@@ -16,7 +16,7 @@ const FORMAT = [
 ];
 
 /** @param list<string> $args */
-function check(string $case, array $args, string $stdin, ?array $expected = null): void
+function check(string $case, array $args, string $stdin, ?array $expected = null, int $failure = 1): void
 {
     $process = proc_open([PHP_BINARY, '-n', __DIR__ . '/parse.php', ...$args], [['pipe', 'r'], ['pipe', 'w'], ['pipe', 'w']], $pipes);
 
@@ -33,7 +33,7 @@ function check(string $case, array $args, string $stdin, ?array $expected = null
     $exit = proc_close($process);
 
     $passed = $expected === null
-        ? $exit === 1 && $stdout === '' && $stderr === "youtube native parse failed\n"
+        ? $exit === $failure && $stdout === '' && $stderr === ($failure === 3 ? '' : "youtube native parse failed\n")
         : $exit === 0 && $stderr === '' && json_decode($stdout, true, flags: JSON_THROW_ON_ERROR) === $expected;
 
     if (! $passed) {
@@ -60,11 +60,17 @@ $entry = "<entry>{$video}{$channel}<title>A &amp; B</title><published>2026-01-01
 $xml = '<feed xmlns="http://www.w3.org/2005/Atom" xmlns:yt="http://www.youtube.com/xml/schemas/2015">' . $channel . $entry . '</feed>';
 $expected = ['id' => VIDEO, 'title' => 'A & B', 'published' => '2026-01-01T00:00:00Z', 'channel' => CHANNEL];
 
+$short = '<yt:channelId>' . substr(CHANNEL, 2) . '</yt:channelId>';
+$abbreviated = str_replace($channel . $entry, $short . $entry, $xml);
 check('feed', $feed, $xml, [$expected]);
+check('abbreviated feed identity', $feed, $abbreviated, [$expected]);
 check('two entries', $feed, str_replace($entry, $entry . str_replace(VIDEO, 'BluVideo002', $entry), $xml), [$expected, array_replace($expected, ['id' => 'BluVideo002'])]);
 check('empty channel window', $feed, str_replace($entry, '', $xml), []);
 
 foreach ([
+    'different abbreviated root' => str_replace($short, '<yt:channelId>0123456789abcdefghijXX</yt:channelId>', $abbreviated),
+    'duplicate root identities' => str_replace($short, $short . $channel, $abbreviated),
+    'abbreviated entry' => str_replace($channel, $short, $abbreviated),
     'duplicate entry' => str_replace($entry, $entry . $entry, $xml),
     'duplicate video identity' => str_replace($video, $video . $video, $xml),
     'wrong channel' => str_replace(CHANNEL, 'UC0123456789abcdefghijXX', $xml),
@@ -91,7 +97,23 @@ check('duplicate itag', $player, page([FORMAT, FORMAT]));
 check('mixed formats', $player, page([['signatureCipher' => 'protected'] + FORMAT, FORMAT]), $selection);
 check('wrong video', $player, str_replace(VIDEO, 'BluVideo002', $valid));
 check('wrong channel', $player, str_replace(CHANNEL, 'UC0123456789abcdefghijXX', $valid));
-check('unplayable', $player, str_replace('"OK"', '"LOGIN_REQUIRED"', $valid));
+check('authentication required', $player, str_replace('"OK"', '"LOGIN_REQUIRED"', $valid), failure: 3);
+check('unplayable', $player, str_replace('"OK"', '"UNPLAYABLE"', $valid));
+$separate = ['adaptive', VIDEO, CHANNEL];
+$tracks = [
+    ['mimeType' => 'video/mp4; codecs="avc1.42001E"', 'itag' => 134] + FORMAT,
+    ['mimeType' => 'audio/mp4; codecs="mp4a.40.2"', 'itag' => 140] + FORMAT,
+];
+$separatePage = str_replace('"formats":', '"adaptiveFormats":', page([...$tracks, ['isDrc' => true] + $tracks[1]]));
+check('eligible watch without progressive URLs', $player, $separatePage, array_replace($selection, ['formats' => []]));
+$document = substr($separatePage, strpos($separatePage, '{'), -strlen(';</script>'));
+check('separate direct tracks without DRC', $separate, $document, array_replace($selection, ['formats' => [
+    array_replace($selection['formats'][0], ['format_id' => '134']),
+    array_replace($selection['formats'][0], ['format_id' => '140', 'height' => 0, 'ext' => 'm4a']),
+]]));
+check('wrong player response identity', $separate, str_replace(VIDEO, 'BluVideo002', $document));
+check('player API sign-in', $separate, str_replace('"OK"', '"LOGIN_REQUIRED"', $document), failure: 3);
+check('non-direct adaptive formats', $separate, str_replace('"url":', '"signatureCipher":', $document));
 check('invalid title', $player, str_replace('"title"', '"other"', $valid));
 check('malformed assignment', $player, str_replace(';</script>', '</script>', $valid));
 check('truncated page', $player, substr($valid, 0, 50));

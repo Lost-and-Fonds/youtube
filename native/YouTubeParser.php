@@ -46,7 +46,10 @@ final class YouTubeParser
 
         $feedChannelId = $xpath->evaluate('string(/atom:feed/yt:channelId)');
 
-        if ($feedChannelId !== $channelId || $xpath->evaluate('count(/atom:feed/yt:channelId)') !== 1.0) {
+        // YouTube also emits the channel suffix without the UC prefix at
+        // the feed root. Entries must still carry the full requested ID.
+        if (! in_array($feedChannelId, [$channelId, substr($channelId, 2)], true)
+            || $xpath->evaluate('count(/atom:feed/yt:channelId)') !== 1.0) {
             throw new RuntimeException('the feed channel identity does not match the requested channel');
         }
 
@@ -91,7 +94,43 @@ final class YouTubeParser
 
         $response = self::extractPlayerResponse($html);
 
+        [$title, $description] = self::details($response, $videoId, $channelId);
+        $streams = $response['streamingData'] ?? null;
+        $formats = is_array($streams) ? ($streams['formats'] ?? null) : null;
+
+        if (($formats === null || $formats === []) && ! empty($streams['adaptiveFormats'])) {
+            return ['title' => $title, 'description' => $description, 'formats' => []];
+        }
+
+        if (! is_array($formats) || ! array_is_list($formats) || $formats === []) {
+            throw new RuntimeException('the video has no progressive formats');
+        }
+
+        return ['title' => $title, 'description' => $description, 'formats' => self::formats($formats, false)];
+    }
+
+    public function adaptive(string $document, string $videoId, string $channelId): array
+    {
+        self::assertVideoId($videoId);
+        self::assertChannelId($channelId);
+        $response = json_decode($document, true, flags: JSON_THROW_ON_ERROR);
+        [$title, $description] = self::details($response, $videoId, $channelId);
+        $formats = $response['streamingData']['adaptiveFormats'] ?? null;
+
+        if (! is_array($formats) || ! array_is_list($formats)) {
+            throw new RuntimeException('missing adaptive formats');
+        }
+
+        return ['title' => $title, 'description' => $description, 'formats' => self::formats($formats, true)];
+    }
+
+    private static function details(array $response, string $videoId, string $channelId): array
+    {
         $playability = $response['playabilityStatus'] ?? null;
+
+        if (($playability['status'] ?? null) === 'LOGIN_REQUIRED') {
+            throw new \DomainException('authentication required');
+        }
 
         if (! is_array($playability) || ($playability['status'] ?? null) !== 'OK') {
             throw new RuntimeException('the video is not playable');
@@ -110,13 +149,15 @@ final class YouTubeParser
             throw new RuntimeException('the video title or description is missing');
         }
 
-        $streams = $response['streamingData'] ?? null;
-        $formats = is_array($streams) ? ($streams['formats'] ?? null) : null;
-
-        if (! is_array($formats) || ! array_is_list($formats) || $formats === []) {
-            throw new RuntimeException('the video has no progressive formats');
+        if (($details['isLiveContent'] ?? false) !== false) {
+            throw new RuntimeException('live content is unsupported');
         }
 
+        return [$title, $description];
+    }
+
+    private static function formats(array $formats, bool $adaptive): array
+    {
         $eligible = [];
         $seenItags = [];
 
@@ -136,11 +177,29 @@ final class YouTubeParser
             $contentLength = $format['contentLength'] ?? null;
             $lastModified = $format['lastModified'] ?? null;
 
-            if (! is_string($url) || ! self::isDirectUrl($url) || ! self::isMuxedMp4($mimeType)) {
+            if (! is_string($url) || ! self::isDirectUrl($url)) {
                 continue;
             }
 
-            if (! is_int($itag) || $itag <= 0 || ! is_int($height) || $height <= 0) {
+            $audio = false;
+
+            if ($adaptive) {
+                if (! is_string($mimeType) || isset($format['audioTrack']) || ($format['isDrc'] ?? false) !== false) {
+                    continue;
+                }
+
+                $audio = $mimeType === 'audio/mp4; codecs="mp4a.40.2"';
+
+                if ($audio) {
+                    $height = 0;
+                } elseif (preg_match('/^video\/mp4; codecs="avc1\.[0-9a-fA-F]{6}"$/D', $mimeType) !== 1) {
+                    continue;
+                }
+            } elseif (! self::isMuxedMp4($mimeType)) {
+                continue;
+            }
+
+            if (! is_int($itag) || $itag <= 0 || ! is_int($height) || (! $audio && $height <= 0)) {
                 continue;
             }
 
@@ -158,7 +217,7 @@ final class YouTubeParser
                 'format_id' => (string) $itag,
                 'height' => $height,
                 'url' => $url,
-                'ext' => 'mp4',
+                'ext' => $audio ? 'm4a' : 'mp4',
                 'size' => (int) $contentLength,
                 'modified' => $lastModified,
             ];
@@ -168,7 +227,7 @@ final class YouTubeParser
             throw new RuntimeException('the video has no eligible formats');
         }
 
-        return ['title' => $title, 'description' => $description, 'formats' => $eligible];
+        return $eligible;
     }
 
     /** @return array<array-key, mixed> */

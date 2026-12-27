@@ -23,7 +23,7 @@ jobs:
           ./package.sh "$RUNNER_TEMP/package"
           cd "$RUNNER_TEMP/package"
           test -x youtube-input
-          test "$(cat sdk.commit)" = dc235b65f446ee0642b920f61a515bdbfa911389
+          test "$(cat sdk.commit)" = b31c68a070afbe8ee54baeb9db222702e48bc655
           test "$(jq -er '.components.input.artifact' stashd-plugin.json)" = youtube-input
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
