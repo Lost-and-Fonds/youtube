@@ -1,5 +1,10 @@
 # Stashd YouTube plugin
 
+This branch targets the [maintained PHP host](https://github.com/Lost-and-Fonds/stashd-core-php).
+Its manifest and PHP SDK dependencies describe that plugin generation.
+Compatibility with the [Rust host's native profile](https://github.com/Lost-and-Fonds/stashd/blob/main/docs/acquisition-v020.md)
+requires a separate port and integration proof.
+
 `stashd/youtube` provides a YouTube Input for Stashd. It accepts channel,
 handle, playlist, video, Shorts, mobile, and YouTube Music URLs, discovers
 items from Atom feeds during routine refreshes, and uses the YouTube Data API
