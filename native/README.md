@@ -6,7 +6,7 @@ Experimental `stashd:plugin@0.20.0` Linux amd64 Input. See [the PHP/native recon
 
 * Select `https://www.youtube.com/channel/UC…`, component `input`, producer namespace `youtube.com/channel-uploads-v1`. Probe and resolution are local. Discovery commits one bounded Atom window with **indeterminate** coverage. The feed root alone may omit `UC`; entries must match the full ID. Complete is still limited to that window. Upstream absence is not deletion.
 * PHP 8.5 parses Atom only. `acquire.py` imports the SHA-256-pinned yt-dlp 2026.12.12 zipapp in isolated Python. `YoutubeDL.extract_info` extracts the selected video, verifies availability and chooses formats. The adapter checks the exact video and channel. `YoutubeDL.dl` runs yt-dlp's HTTPS downloader, including its byte-range requests, once per unaccepted track. There is no in-house player parser, URL extractor, fallback downloader, raw network access or postprocessing on the Vault.
-* Policy: require exact sizes and modification stamps. Prefer original separate AVC MP4 up to 720p plus AAC M4A, otherwise a combined AVC/AAC MP4 up to 1080p. Unlike the PHP default this explicitly bounds quality. Preserve separate originals as `video` and `audio` components of one `media` Asset, or `media` for a combined file. No lossy conversion or remux; FFmpeg is used only for test media. This profile does not support live, DRM, manifests, PO tokens or a JavaScript runtime. A sign-in refusal is terminal authentication failure. A Data API key does not grant playback rights.
+* Policy: require exact sizes and modification stamps. Prefer original separate AVC MP4 up to 720p plus AAC M4A, otherwise a combined AVC/AAC MP4 up to 1080p. Unlike the PHP default this explicitly bounds quality. Preserve separate originals as `video` and `audio` components of one `media` Asset, or `media` for a combined file. No lossy conversion or remux; FFmpeg is used only for test media. This profile does not support live, DRM, manifests or PO tokens. Extraction uses the packaged Deno 2.9.7 at `/plugin/deno` and the verified local yt-dlp-ejs 0.9.0 scripts in the pinned zipapp. No runtime component fetching. A sign-in refusal is terminal authentication failure. A Data API key does not grant playback rights.
 * The helper has no routable network namespace. Its only yt-dlp request handler exchanges frames over Core's private `STASHD_HTTP_FD`. Core checks exact HTTPS origins, IP pins, cooldown, grant validity and cumulative byte budget; guest and helper share that budget. Signed URLs travel only in transient helper records, never CLI arguments, checkpoints, diagnostics or archival metadata. yt-dlp media stdout goes directly to the reservation writer. The adapter checks MIME, ranges and MP4 signature. The SDK checks activity, normal zero exit, writer identity, finished size and checkpoint receipt. The host owns acceptance, verification, publication and release. Cancellation or a failed helper cannot turn a partial stream into a successful checkpoint.
 * `urn:stashd:youtube:capture:2` records canonical source, channel, video, tool digest and track identities. The `metadata` Asset contains this provenance, Atom observation, yt-dlp title, description and duration, with oEmbed author after title verification. Resume re-extracts, compares the `youtube/2/` basis, checks state, confirms compatibility and skips accepted components. A v1 capture is not silently resumed under the new basis.
 
@@ -40,7 +40,7 @@ fresh CDN grants. Keep any provider account restrictions in mind.
 
 ## Build and install
 
-Use Rust 1.100.1, jq, GNU coreutils and the SDK Git revision in `Cargo.lock` (the writer API is not in crates.io 0.1.0). From `native/`, set `WORK` to an absolute new private directory outside the repository:
+Use Linux amd64, Rust 1.100.1, jq, GNU coreutils, unzip, `gh` (unless `STASHD_DENO_ARCHIVE` is an absolute path to the pre-fetched locked ZIP) and the SDK Git revision in `Cargo.lock` (the writer API is not in crates.io 0.1.0). From `native/`, set `WORK` to an absolute new private directory outside the repository:
 
 ```sh
 set -eu
@@ -52,7 +52,7 @@ cargo clippy --locked --all-targets -- -D warnings
 CARGO_NET_OFFLINE=true ./package.sh "$WORK/package" > "$WORK/package.sha256"
 ```
 
-The six package files are the native executable, manifest, Atom parser and entry point, Python adapter and `sdk.commit`. No tooling, credentials or grants are bundled. For a local OCI round trip use [stashd-packaging `9976c13`](https://github.com/Lost-and-Fonds/stashd-packaging/tree/9976c13a4b1a101a97792b927c32a509a6a3f4bc), umoci 0.6.0 and ORAS 1.3.3 as in [CI](../.github/workflows/ci.yml). Verify third-party digests independently.
+The eight package files are the native executable, manifest, Atom parser and entry point, Python adapter, `sdk.commit`, `deno` and `deno.LICENSE`. Only staging may fetch the Deno archive; its checksum comes from the PHP helper lock. No credentials or grants are bundled. For a local OCI round trip use [stashd-packaging `9976c13`](https://github.com/Lost-and-Fonds/stashd-packaging/tree/9976c13a4b1a101a97792b927c32a509a6a3f4bc), umoci 0.6.0 and ORAS 1.3.3 as in [CI](../.github/workflows/ci.yml). Verify third-party digests independently.
 
 ```sh
 digest=$("$PACK" "$WORK/package" linux-amd64 "$WORK/layout")
@@ -63,11 +63,34 @@ root="$WORK/bundle/rootfs"
 (cd "$root" && sha256sum -c "$WORK/package.sha256")
 diff -qr "$WORK/package" "$root"
 test -x "$root/youtube-input"
+test -x "$root/deno"
 ```
 
-Use `plugin:install` on the unpacked directory. The Core revision is distinct from the OCI manifest digest. Review the exact package, tool provenance and runtime before granting `STASHD_PLUGIN_HELPERS=python3` (interpreter approval covers its arguments). Provide `/usr/bin/python3`, `/usr/bin/php` 8.5 with DOM and libxml ≥2.13 under `-n`, and `/usr/bin/yt-dlp` SHA-256 `64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf`. Use a Core supporting the anonymous helper HTTP broker and the source selector. The exact revision/component grant must include `helper_http: ["python3"]`, `https://www.youtube.com` and its pinned IP, sufficient `maximum_transfer_bytes`, and individually reviewed `downloads` HTTPS origin/IP pairs for the selected CDN. See Core `docs/storage.md`. A returned URL is not authorisation. Never use wildcard grants, system proxy settings or inherited credentials. Missing access must stop acquisition, not trigger broader permissions.
+Use `plugin:install` on the unpacked directory. The Core revision is distinct from the OCI manifest digest. Review the exact package, tool provenance and runtime before granting `STASHD_PLUGIN_HELPERS=python3` (interpreter approval covers its arguments). Provide `/usr/bin/python3`, `/usr/bin/php` 8.5 with DOM and libxml ≥2.13 under `-n`, and `/usr/bin/yt-dlp` SHA-256 `64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf`. Use a Core supporting the helper HTTP broker, sparse-memory filter profile and source selector. The exact revision/component grant must include `helper_http: ["python3"]`, `https://www.youtube.com` and its pinned IP, sufficient `maximum_transfer_bytes`, and individually reviewed `downloads` HTTPS origin/IP pairs for the selected CDN. See Core `docs/storage.md`. A returned URL is not authorisation. Never use wildcard grants, system proxy settings or inherited credentials. Missing access must stop acquisition, not trigger broader permissions.
+
+V8 reserves a sparse virtual arena at startup. Set this additional member in the exact revision/component `http.json`, even for anonymous extraction:
+
+```json
+"sparse_memory_filter": {
+  "program": "python3", "args": ["-ISB", "/plugin/acquire.py", "extract"]
+}
+```
+
+This selects the bounded virtual-address profile for extraction only. Keep the finite cgroup memory and task limits. Do not approve Deno as a separate host helper. The adapter removes the credential and broker environment entries before running Deno and marks the socket non-inheritable. The pinned yt-dlp runner uses local EJS with `--no-remote`, `--no-npm`, `--cached-only`, no permission prompts and JIT disabled. Player data still uses Core HTTPS, not a runtime dependency download.
+
+For an offline deployment probe, mount the installed package read-only at `/plugin` in the helper sandbox with the extraction resource profile. Run `/usr/bin/python3 -ISB /plugin/acquire.py check-runtime` with no session or broker. Require the expected Deno path/version, EJS version and both script hashes. It executes an empty workload through yt-dlp's Deno provider, as does every extraction before HTTP. A version probe alone does not test V8 startup. No live playback is implied.
 
 Use `input:discover INPUT --intent refresh`, inspect `input:discoveries RUN`, then `input:acquire RUN --source-id SOURCE_ID`. Omitting the selector admits a bulk refill. Inspect actual Assignment and custody results, then independently verify exact pinned exports. Do not infer success from worker exit status or feed visibility.
+
+The focused offline test runs the extraction entry point with a synthetic session and a rejecting socket pair. It checks the actual Deno launches, dependency flags, environment and broker close-on-exec flag. From `native/` with the unpacked `root` above:
+
+```sh
+prlimit --as=68719476736 --data=536870912 --cpu=60 --core=0 -- \
+  bwrap --unshare-all --unshare-user --disable-userns --cap-drop ALL --clearenv \
+  --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib --ro-bind /lib64 /lib64 \
+  --dev /dev --size 16777216 --tmpfs /tmp --ro-bind "$root" /plugin --chdir /plugin \
+  --setenv HOME /tmp --setenv PATH /usr/bin:/bin -- /usr/bin/python3 -ISB - < tests/runtime.py
+```
 
 ## Reproduce the controlled channel test
 

@@ -39,7 +39,11 @@ def revision_of(package):
     # Recompute Core's exact package identity independently, including executable bits.
     tree = hashlib.sha256(b'stashd-rust-package-v1\0')
     assert {p.name for p in package.iterdir()} == {
-        'stashd-plugin.json', 'youtube-input', 'parse.php', 'YouTubeParser.php', 'acquire.py', 'sdk.commit'}
+        'stashd-plugin.json', 'youtube-input', 'parse.php', 'YouTubeParser.php', 'acquire.py', 'sdk.commit',
+        'deno', 'deno.LICENSE'}
+    assert (package / 'deno').stat().st_mode & 0o100
+    assert hashlib.sha256((package / 'deno').read_bytes()).hexdigest() == (
+        'ce6a052beb97c2b92de67077e3f3924ba7c9661ede0d8dc2f66a116a3c841f21')
     for path in sorted(package.iterdir()):
         assert path.is_file() and not path.is_symlink()
         name = path.name.encode()
@@ -356,7 +360,7 @@ def negatives(vault, source, upstream, group, grant, policy):
                             f.write('.example.org\tTRUE\t/\tTRUE\t2147483647\tOTHER\tsynthetic-secret-other\n')
                 grant.write_text(encoded(bound))
             elif fault == 'offline':
-                grant.write_text(encoded({**policy, 'helper_http': []}))
+                grant.write_text(encoded({**policy, 'helper_http': [], 'sparse_memory_filter': None}))
             elif fault == 'denied':
                 grant.write_text(encoded({**policy, 'downloads': {}}))
             try:
@@ -448,7 +452,11 @@ def adaptive(vault, source, upstream):
                 assert metadata['source']['tracks']['audio']['format'] == '140'
                 assert metadata['source']['tracks']['video']['format'] == '134'
                 assert b'not-archival' not in data
-        assert [h for h, _ in upstream.requests[start:]] == [WEB, WEB, WEB, WEB, CDN, CDN, CDN, WEB]
+        # With Deno available, pinned yt-dlp also probes the TV player config.
+        assert [(host, path.partition('?')[0]) for host, path in upstream.requests[start:]] == [
+            (WEB, '/feeds/videos.xml'), (WEB, '/watch'), (WEB, '/youtubei/v1/next'), (WEB, '/tv'),
+            (WEB, '/youtubei/v1/player'), (WEB, '/youtubei/v1/player'),
+            (CDN, '/videoplayback'), (CDN, '/videoplayback'), (CDN, '/videoplayback'), (WEB, '/oembed')]
         assert [path for h, path in upstream.requests[start:] if h == CDN] == [
             f'/videoplayback?id={VIDEO}&itag={tag}' for tag in (134, 134, 140)]
         save(label, dict(row=row, item=document))

@@ -19,12 +19,16 @@ jobs:
       - name: Stage the locked native package without a sibling checkout
         env:
           CARGO_NET_OFFLINE: 'true'
+          GH_TOKEN: ${{ github.token }}
         run: |
           ./package.sh "$RUNNER_TEMP/package"
           cd "$RUNNER_TEMP/package"
           test -x youtube-input
           test "$(cat sdk.commit)" = 52bbf4e43cbf0c33e7e5fd6d2481d4b482db752a
           test -s acquire.py
+          test -s deno.LICENSE
+          echo 'ce6a052beb97c2b92de67077e3f3924ba7c9661ede0d8dc2f66a116a3c841f21  deno' | sha256sum -c -
+          ./deno --version | grep '^deno 2\.9\.7 '
           test "$(jq -er '.components.input.artifact' stashd-plugin.json)" = youtube-input
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,6 +59,7 @@ jobs:
           ./umoci.linux.amd64 unpack --rootless --image checked:stashd bundle
           diff -qr package bundle/rootfs
           test -x bundle/rootfs/youtube-input
+          test -x bundle/rootfs/deno
   php:
     runs-on: ubuntu-latest
     steps:

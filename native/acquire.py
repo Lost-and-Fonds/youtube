@@ -16,9 +16,13 @@ if hashlib.sha256(TOOL.read_bytes()).hexdigest() != PIN:
     raise RuntimeError('Unapproved yt-dlp archive')
 sys.path.insert(0, str(TOOL))
 from yt_dlp import YoutubeDL
+from yt_dlp.extractor.youtube.jsc._builtin.ejs import ScriptSource
 from yt_dlp.networking.common import RequestHandler, Response
 from yt_dlp.networking.exceptions import HTTPError, TransportError
 from yt_dlp.utils import DownloadError
+
+DENO = '/plugin/deno'
+
 
 # Prefer separate originals to a remux. No FFmpeg, temporary media, DASH
 # manifests or unbounded playlists in this profile. yt-dlp selects the tracks.
@@ -166,12 +170,35 @@ def playback_session(ydl):
         return False
 
 
+def check_runtime(ydl):
+    # This pinned yt-dlp can report a supported version even when the runtime
+    # cannot initialise V8. Execute its own verified EJS bundle before HTTP.
+    ie = ydl.get_info_extractor('Youtube')
+    ie.initialize()
+    provider = ie._jsc_director.providers['Deno']
+    runtime = provider.runtime_info
+    if not runtime or runtime.path != DENO or runtime.version != '2.9.7':
+        raise RuntimeError('Packaged Deno unavailable')
+    scripts = (provider._lib_script, provider._core_script)
+    if any(s.source != ScriptSource.PYPACKAGE or s.version != '0.9.0' for s in scripts):
+        raise RuntimeError('Expected bundled EJS scripts')
+    # Empty workload, no player fetch. Exercises the same Deno runner as extraction.
+    result = provider._run_js_runtime(provider._construct_stdin('({})', True, []))
+    if json.loads(result) != {'type': 'result', 'responses': []}:
+        raise RuntimeError('EJS execution failed')
+    return dict(deno=runtime.version, path=runtime.path, ejs=scripts[0].version,
+                scripts={s.type.value: s.hash for s in scripts})
+
+
 def main():
     cookies = os.environ.pop('STASHD_CREDENTIAL_YOUTUBE_COOKIES', None)
-    request = json.load(sys.stdin)
+    os.environ.update(DENO_NO_UPDATE_CHECK='1', DENO_DIR='/tmp/deno', DENO_NO_PACKAGE_JSON='1')
+    request = {} if sys.argv[1] == 'check-runtime' else json.load(sys.stdin)
     opts = dict(quiet=True, no_warnings=True, noprogress=True, cachedir=False, noplaylist=True,
                 retries=0, extractor_retries=0, continuedl=False, nopart=True, updatetime=False,
-                format=FORMAT, check_formats=False, outtmpl='-', logtostderr=True)
+                format=FORMAT, check_formats=False, outtmpl='-', logtostderr=True,
+                js_runtimes={} if sys.argv[1] == 'download' else {'deno': {'path': DENO}},
+                remote_components=[], extractor_args={'youtube-ejs': {'jitless': ['true']}})
     if sys.argv[1] == 'extract' and not re.fullmatch(r'[a-zA-Z0-9_-]{11}', request['id']):
         raise ValueError('Invalid video identity')
     if cookies is not None:
@@ -180,10 +207,13 @@ def main():
         opts['cookiefile'] = io.StringIO(cookies)
         CoreRH.session = True
     with MediatedDL(opts) as ydl:
-        if sys.argv[1] == 'extract':
+        if sys.argv[1] == 'check-runtime':
+            print(json.dumps(check_runtime(ydl)))
+        elif sys.argv[1] == 'extract':
             if request['session'] and (not CoreRH.session or not playback_session(ydl)):
                 print(json.dumps({'error': 'authentication'}))
                 return
+            check_runtime(ydl)
             try:
                 result = extract(ydl, request)
                 if CoreRH.session and CoreRH.error:
@@ -210,6 +240,10 @@ def main():
 
 if __name__ == '__main__':
     # Never expose tool messages, signed URLs, or request data in helper events.
-    with socket.socket(fileno=int(os.environ['STASHD_HTTP_FD'])) as endpoint, endpoint.makefile('rwb') as wire:
-        os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+    if sys.argv[1:] == ['check-runtime']:
         main()
+    else:
+        with socket.socket(fileno=int(os.environ.pop('STASHD_HTTP_FD'))) as endpoint, endpoint.makefile('rwb') as wire:
+            endpoint.set_inheritable(False)
+            os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+            main()

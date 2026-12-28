@@ -182,7 +182,8 @@ class Upstream:
             try:
                 yield dict(origin='https://' + WEB, address='127.0.0.42', ca_pem=cert.read_text(),
                            downloads={'https://' + CDN: '127.0.0.43'}, maximum_transfer_bytes=16 << 20,
-                           helper_http=['python3'])
+                           helper_http=['python3'], sparse_memory_filter=dict(
+                               program='python3', args=['-ISB', '/plugin/acquire.py', 'extract']))
             finally:
                 self.release.set()
                 web.shutdown()
