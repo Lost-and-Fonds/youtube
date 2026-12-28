@@ -74,7 +74,7 @@ def install(url, deployment, policy):
     configured = reply(env, 'input:create-external', *selected, BASE + '/channel/' + CHANNEL, '--producer-namespace', DOMAIN)
     assert configured['resolved'] == CHANNEL and configured['revision'] == revision
     sdk = (PACKAGE / 'sdk.commit').read_text().strip()
-    assert sdk == '55a7ba2d38fdb549ac9efde78a2be711a37b4c23'
+    assert sdk == '52bbf4e43cbf0c33e7e5fd6d2481d4b482db752a'
     tools = {name: hashlib.sha256(Path('/usr/bin', name).read_bytes()).hexdigest()
              for name in ('php', 'yt-dlp')}
     assert tools['yt-dlp'] == SELECTOR
@@ -177,11 +177,34 @@ def verify(vault, sql, source, run, discovered, row, version, changed, label):
     return dict(item=pin, video=video, exports=exports, row=row, journal=[e['kind'] for e in events])
 
 
-def history(vault, sql, source, upstream):
+def session_policy(policy):
+    return dict(policy, helper_credential=dict(slot='youtube-cookies', id='test-reference', program='python3',
+                args=['-ISB', '/plugin/acquire.py', 'extract'], environment='STASHD_CREDENTIAL_YOUTUBE_COOKIES'))
+
+
+def session_file(grant, value):
+    target = grant.with_name('youtube-cookies.helper')
+    temporary = target.with_suffix('.new')
+    temporary.touch(mode=0o600)
+    temporary.write_text('# Netscape HTTP Cookie File\n' + ''.join(
+        f'.youtube.com\tTRUE\t/\tTRUE\t2147483647\t{name}\t{value}\n' for name in ('SAPISID', 'LOGIN_INFO')))
+    temporary.replace(target)
+    return target
+
+
+def history(vault, sql, source, upstream, grant, policy):
     earlier = []
     histories = {}
     for label, version in [('initial', 'v1'), ('repeat', 'v2'), ('edited', 'v3')]:
         upstream.changed = label == 'edited'
+        upstream.session = None if upstream.changed else 'synthetic-secret-' + label
+        upstream.authenticated.clear()
+        if upstream.session:
+            session_file(grant, upstream.session)
+            grant.write_text(encoded(session_policy(policy)))
+        else:
+            grant.write_text(encoded(policy))
+            grant.with_name('youtube-cookies.helper').unlink()
         start = len(upstream.requests)
         run, discovered = discover(vault, source, upstream, label)
         for _ in discovered:
@@ -190,6 +213,8 @@ def history(vault, sql, source, upstream):
         status = reply(vault.env, 'input:admission', run)
         assert status['status'] == 'complete' and len(rows) == status['settled'] == 2, (status, rows)
         assert {row['source_id'] for row in rows} == set(discovered)
+        if upstream.session:
+            assert upstream.authenticated.count('/watch') == 2 and '/youtubei/v1/player' in upstream.authenticated
         assert sorted(path for host, path in upstream.requests[start:] if host == CDN) == sorted(
             '/videoplayback?id=' + video + '&itag=18' for video in MEDIA)
         results = [verify(vault, sql, source, run, discovered, row, version, upstream.changed, label) for row in rows]
@@ -283,7 +308,10 @@ def negatives(vault, source, upstream, group, grant, policy):
     upstream.videos = [VIDEO]
     before = {p: p.read_bytes() for p in vault.root.glob('*/*/*/inventory.json')}
     assert len(before) == 6  # two Items, four Assets
-    for fault in ['cancel', 'offline', 'denied', 'login', 'wrong-video', 'not-media', 'short']:
+    session_errors = {'missing-session': 'credential-unavailable', 'wrong-command': 'credential-denied',
+                      'bad-session': 'authentication', 'mixed-session': 'authentication'}
+    for fault in ['cancel', 'offline', 'denied', 'login', 'wrong-video', 'not-media', 'short',
+                  'session-rejected', 'session-revoked', *session_errors]:
         upstream.fault = fault
         run, _ = discover(vault, source, upstream, fault)
         row = one(vault, run)
@@ -309,7 +337,25 @@ def negatives(vault, source, upstream, group, grant, policy):
             await_state(lambda: drained(group))
             cli(env, 'input:reconcile-acquisition', assignment)
         else:
-            if fault == 'offline':
+            if fault in ('session-rejected', 'session-revoked'):
+                upstream.session = 'synthetic-secret-rejection'
+                target = session_file(grant, upstream.session)
+                if fault == 'session-revoked':
+                    upstream.revoke = target.unlink
+                grant.write_text(encoded(session_policy(policy)))
+            elif fault in session_errors:
+                bound = session_policy(policy)
+                if fault == 'wrong-command':
+                    bound['helper_credential']['args'][-1] = 'download'
+                elif fault in ('bad-session', 'mixed-session'):
+                    target = session_file(grant, 'synthetic-secret-invalid')
+                    if fault == 'bad-session':
+                        target.write_text('# Netscape HTTP Cookie File\n')
+                    else:
+                        with target.open('a') as f:
+                            f.write('.example.org\tTRUE\t/\tTRUE\t2147483647\tOTHER\tsynthetic-secret-other\n')
+                grant.write_text(encoded(bound))
+            elif fault == 'offline':
                 grant.write_text(encoded({**policy, 'helper_http': []}))
             elif fault == 'denied':
                 grant.write_text(encoded({**policy, 'downloads': {}}))
@@ -317,6 +363,8 @@ def negatives(vault, source, upstream, group, grant, policy):
                 print(reply(env, 'operations:work'), flush=True)
             finally:
                 grant.write_text(encoded(policy))
+                grant.with_name('youtube-cookies.helper').unlink(missing_ok=True)
+                upstream.session = upstream.revoke = None
         status = reply(env, 'operations:status', assignment)
         admission = reply(env, 'input:admission', run)
         final = one(vault, run)
@@ -325,13 +373,18 @@ def negatives(vault, source, upstream, group, grant, policy):
         expected = 'cancelled' if fault == 'cancel' else 'failed'
         assert status['state'] == admission['status'] == expected, (status, admission, final)
         assert drained(group) and final['result'] is None and final['status'] == expected
-        if fault == 'offline':
+        if fault in session_errors:
+            assert session_errors[fault] in final['error'] and not upstream.requests[start:], final
+        elif fault == 'offline':
             assert not upstream.requests[start:]
         elif fault != 'cancel':
             assert any(path.startswith('/watch?') for _, path in upstream.requests[start:])
         assert sum(host == CDN for host, _ in upstream.requests[start:]) == (fault in {'short', 'not-media'})
         assert not any(path.startswith('/oembed?') for _, path in upstream.requests[start:])
-        if fault == 'login':
+        if fault == 'session-revoked':
+            assert 'credential-unavailable' in final['error']
+            assert len(upstream.requests[start:]) == 1  # rechecked before the next HTTPS request
+        if fault in ('login', 'session-rejected'):
             assert 'authentication' in final['error']
             assert all(host == WEB for host, _ in upstream.requests[start:])
         assert not any(e['kind'] in ['accept', 'settle-acquisition'] for e in decisions(vault, scope))
@@ -417,7 +470,7 @@ def main():
         with upstream.serve(ROOT) as policy, database() as (url, sql):
             vault, source, grant = install(url, deployment, policy)
             with vault.authority():
-                history(vault, sql, source, upstream)
+                history(vault, sql, source, upstream, grant, policy)
                 negatives(vault, source, upstream, group, grant, policy)
                 interruption(vault, sql, source, upstream, group)
                 adaptive(vault, source, upstream)
@@ -427,6 +480,9 @@ def main():
                 assert revision == json.loads((ROOT / 'install.json').read_bytes())['package']['revision']
     finally:
         save('requests', upstream.requests)
+        for path in ROOT.rglob('*'):
+            if path.is_file() and not path.is_symlink() and path.suffix != '.helper':
+                assert b'synthetic-secret-' not in path.read_bytes(), path
 
 
 if __name__ == '__main__':

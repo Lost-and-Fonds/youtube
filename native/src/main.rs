@@ -157,7 +157,7 @@ impl Input for YouTube {
         {
             return Err(invalid("Video identity changed"));
         }
-        let selection = playback::select(host, &entry)?;
+        let selection = playback::select(host, &entry, params.options.credentials)?;
         let tracks = &selection.tracks;
         let declarations = declarations(tracks)?;
         if declarations.len() > params.request.maximum_changes_per_update as usize {

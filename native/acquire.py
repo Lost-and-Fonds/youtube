@@ -51,6 +51,7 @@ class CoreRH(RequestHandler):
     _SUPPORTED_FEATURES = ()
     error = None
     media = None
+    session = False
 
     def _check_extensions(self, extensions):
         super()._check_extensions(extensions)
@@ -58,6 +59,8 @@ class CoreRH(RequestHandler):
             extensions.pop(key, None)
 
     def _send(self, request):
+        if self.session and CoreRH.error:
+            raise TransportError('Playback session stopped')
         url = urlsplit(request.url)
         headers = self._get_headers(request)
         if self.media:
@@ -70,6 +73,14 @@ class CoreRH(RequestHandler):
             fields = [(k, v) for k, v in headers.items() if k.lower() in {
                 'accept', 'accept-language', 'user-agent', 'content-type', 'origin',
                 'referer', 'x-youtube-client-name', 'x-youtube-client-version', 'x-goog-visitor-id'}]
+            if self.session:
+                cookie = self._get_cookiejar(request).get_cookie_header(request.url)
+                if not cookie:
+                    raise TransportError('Playback session unavailable')
+                fields.append(('cookie', cookie))
+                fields.extend((k, str(v)) for k, v in headers.items() if k.lower() in {
+                    'authorization', 'x-origin', 'x-goog-authuser', 'x-goog-pageid',
+                    'x-youtube-bootstrap-logged-in'})
             fields.append(('accept-encoding', 'identity'))
         body = request.data or b''
         frame = json.dumps(dict(method=request.method, url=request.url, headers=fields,
@@ -85,8 +96,15 @@ class CoreRH(RequestHandler):
             raise TransportError('Core HTTP request failed')
         status = reply['status']
         headers = dict(reply['headers'])
+        if self.session and status in (401, 403):
+            CoreRH.error = 'authentication'
         if status not in (200, 206):
-            raise HTTPError(Response(Body(reply['length'], False), request.url, headers, status=status))
+            # yt-dlp can continue after a failed optional request without
+            # consuming the error body. Keep the next broker frame aligned.
+            body = Body(reply['length'], False)
+            while body.remaining:
+                body.read(65536)
+            raise HTTPError(Response(io.BytesIO(), request.url, headers, status=status))
         first = False
         if self.media:
             if headers.get('content-type', '').split(';')[0] != self.media['mime']:
@@ -137,20 +155,44 @@ def extract(ydl, request):
                 description=info.get('description') or '', duration=info.get('duration'), tracks=tracks)
 
 
+def playback_session(ydl):
+    # Require a dedicated, YouTube-only jar. Never merge browser state, save
+    # updates to disk or silently fall back to an anonymous extraction.
+    try:
+        jar = list(ydl.cookiejar)
+        return (all(c.domain in ('.youtube.com', 'youtube.com', 'www.youtube.com') for c in jar)
+                and ydl.get_info_extractor('Youtube').is_authenticated)
+    except Exception:
+        return False
+
+
 def main():
+    cookies = os.environ.pop('STASHD_CREDENTIAL_YOUTUBE_COOKIES', None)
     request = json.load(sys.stdin)
     opts = dict(quiet=True, no_warnings=True, noprogress=True, cachedir=False, noplaylist=True,
                 retries=0, extractor_retries=0, continuedl=False, nopart=True, updatetime=False,
                 format=FORMAT, check_formats=False, outtmpl='-', logtostderr=True)
+    if sys.argv[1] == 'extract' and not re.fullmatch(r'[a-zA-Z0-9_-]{11}', request['id']):
+        raise ValueError('Invalid video identity')
+    if cookies is not None:
+        if sys.argv[1] != 'extract' or request.get('session') is not True:
+            raise ValueError('Unexpected credential')
+        opts['cookiefile'] = io.StringIO(cookies)
+        CoreRH.session = True
     with MediatedDL(opts) as ydl:
         if sys.argv[1] == 'extract':
+            if request['session'] and (not CoreRH.session or not playback_session(ydl)):
+                print(json.dumps({'error': 'authentication'}))
+                return
             try:
                 result = extract(ydl, request)
-            except DownloadError as error:
-                if 'sign in' in str(error).lower():
-                    result = {'error': 'authentication'}
-                elif CoreRH.error:
+                if CoreRH.session and CoreRH.error:
                     result = {'error': CoreRH.error}
+            except DownloadError as error:
+                if CoreRH.error:
+                    result = {'error': CoreRH.error}
+                elif 'sign in' in str(error).lower():
+                    result = {'error': 'authentication'}
                 else:
                     raise
             print(json.dumps(result))

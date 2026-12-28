@@ -28,20 +28,43 @@ pub(super) struct Track {
     url: String,
 }
 
-pub(super) fn select(host: &mut Host<'_, '_>, entry: &Entry) -> Result<Selection> {
-    let request = json!({"id":entry.id, "channel":entry.channel});
-    let output = host.filter(
+pub(super) fn select(
+    host: &mut Host<'_, '_>,
+    entry: &Entry,
+    mut credentials: Vec<stashd_sdk::input::CredentialBinding>,
+) -> Result<Selection> {
+    match credentials.as_mut_slice() {
+        [] => (),
+        [binding] if binding.name == "youtube-cookies" => {
+            binding.name = "STASHD_CREDENTIAL_YOUTUBE_COOKIES".into();
+        }
+        _ => return Err(invalid("Unexpected playback credential binding")),
+    }
+    let request =
+        json!({"id":entry.id, "channel":entry.channel, "session":!credentials.is_empty()});
+    let output = host.filter_with_credentials(
         "python3",
         &["-ISB", "/plugin/acquire.py", "extract"],
         request.to_string().as_bytes(),
         256 << 10,
+        credentials,
     )?;
     let response: Value =
         serde_json::from_slice(&output).map_err(|_| invalid("Invalid helper output"))?;
     if let Some(error) = response.get("error") {
         return Err(match error.as_str() {
+            Some("credential-denied") => PluginError::CredentialDenied(PluginErrorDetail {
+                message: "Playback session not authorised".into(),
+                retryable: false,
+            }),
+            Some("credential-unavailable") => {
+                PluginError::CredentialUnavailable(PluginErrorDetail {
+                    message: "Playback session unavailable".into(),
+                    retryable: false,
+                })
+            }
             Some("authentication") => PluginError::Authentication(PluginErrorDetail {
-                message: "YouTube requires sign-in".into(),
+                message: "YouTube playback session missing or rejected".into(),
                 retryable: false,
             }),
             Some("rate-limited") => PluginError::RateLimited(PluginErrorDetail {

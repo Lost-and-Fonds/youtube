@@ -33,6 +33,9 @@ class Upstream:
         self.fault = None
         self.requests = []
         self.tracks = {}
+        self.session = None
+        self.authenticated = []
+        self.revoke = None
         self.ack = Event()
         self.release = Event()
 
@@ -71,7 +74,15 @@ class Upstream:
         query = parse_qs(url.query)
         if host == WEB and path == '/feeds/videos.xml?channel_id=' + CHANNEL:
             return 200, 'application/atom+xml', self.feed()
+        if host == WEB and url.path.startswith('/s/player/1234abcd/') and self.session:
+            return 200, 'text/javascript', b'var config={signatureTimestamp:12345};'
+        if host == WEB and path == '/tv' and self.session:
+            return 200, 'text/html', b'<html><script>ytcfg.set({"LOGGED_IN":true,"PLAYER_JS_URL":"/s/player/1234abcd/base.js","STS":12345});</script></html>'
         if host == WEB and url.path == '/watch' and query.get('v', [''])[0] in self.videos:
+            if self.revoke:
+                self.revoke()
+            if self.fault == 'session-rejected':
+                return 403, 'text/plain', b'synthetic-secret-rejection'
             return 200, 'text/html', self.page(query['v'][0])
         if host == CDN and self.tracks and url.path == '/videoplayback':
             assert query['id'] == [VIDEO] and query['sig'] == ['not-archival']
@@ -110,9 +121,22 @@ class Upstream:
             def log_message(self, *args):
                 pass
 
+            def check_session(self):
+                path = urlsplit(self.path).path
+                if fixture.session and (path in ('/watch', '/tv') or path.startswith(('/youtubei/', '/s/player/'))):
+                    assert self.headers['Host'] == WEB
+                    cookies = self.headers.get('Cookie', '').split('; ')
+                    assert 'LOGIN_INFO=' + fixture.session in cookies
+                    assert 'SAPISID=' + fixture.session in cookies
+                    if self.command == 'POST':
+                        assert self.headers.get('Authorization', '').startswith('SAPISIDHASH ')
+                    fixture.authenticated.append(path)
+                else:
+                    assert not self.headers.get('Authorization') and not self.headers.get('Cookie'), path
+
             def do_POST(self):
                 assert self.headers['Host'] == self.server.expected_host == WEB
-                assert not self.headers.get('Authorization') and not self.headers.get('Cookie')
+                self.check_session()
                 assert self.headers.get_content_type() == 'application/json'
                 assert urlsplit(self.path).path in ('/youtubei/v1/next', '/youtubei/v1/player')
                 request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
@@ -123,7 +147,7 @@ class Upstream:
             def do_GET(self):
                 host = self.headers['Host']
                 assert host == self.server.expected_host
-                assert not self.headers.get('Authorization') and not self.headers.get('Cookie')
+                self.check_session()
                 fixture.requests.append([host, self.path.split('&sig=')[0]])
                 status, mime, body = fixture.get(host, self.path)
                 content_range = None
