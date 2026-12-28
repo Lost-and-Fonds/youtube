@@ -25,7 +25,7 @@ jobs:
           ./package.sh "$RUNNER_TEMP/package"
           cd "$RUNNER_TEMP/package"
           test -x youtube-input
-          test "$(cat sdk.commit)" = 6684478222dfab3b8061a9574a19ab7db0a886de
+          test "$(cat sdk.commit)" = d0bbd6043a9209ee9b78ef4b3c1bee137b75b702
           test -s acquire.py
           test -s history.py
           test -s deno.LICENSE
