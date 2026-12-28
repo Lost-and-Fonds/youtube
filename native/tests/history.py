@@ -1,6 +1,8 @@
 """Discovery-only installed package acceptance. Never admits acquisition."""
 import json
 import shutil
+import time
+from datetime import datetime
 from urllib.parse import urlsplit, parse_qs
 
 from channel import (BASE, BIN, CHANNEL, DOMAIN, PACKAGE, ROOT, Upstream, command, configure_cgroup,
@@ -54,6 +56,8 @@ class Listing(Upstream):
     def get(self, host, path):
         if host != API:
             assert host == WEB and path.startswith('/feeds/')
+            if self.fault == 'atom-503':
+                return 503, 'text/plain', b'temporarily unavailable'
             return super().get(host, path)
         assert 'secret' not in path
         url = urlsplit(path)
@@ -104,6 +108,28 @@ def exercise(vault, source, grant, upstream, policy):
         print('PASS', label, len(rows), flush=True)
         return run
 
+    # A transient feed failure commits nothing. Retry the same Demand, not a
+    # second discovery or an implicit full listing.
+    upstream.fault = 'atom-503'
+    admission = reply(env, 'input:discover', source, '--intent', 'refresh')
+    run, assignment = admission['run_id'], admission['assignment_id']
+    assert reply(env, 'operations:work')['assignment_id'] == assignment
+    status = reply(env, 'input:discovery', run)
+    assert not status['coverage'] and status['items'] == status['batches'] == 0
+    demand, = reply(env, 'operations:status', assignment)['demands']
+    assert demand['last_failure']['kind'] == 'retryable' and demand['attempts'] == 1
+    delay = datetime.fromisoformat(demand['available_at']).timestamp() - time.time()
+    assert delay < 15
+    time.sleep(max(0, delay) + 0.1)
+    upstream.fault = None
+    assert reply(env, 'operations:work')['assignment_id'] == assignment
+    recovered = reply(env, 'operations:status', assignment)
+    assert recovered['state'] == 'completed' and recovered['demands'][0]['attempts'] == 2
+    assert recovered['demands'][0]['id'] == demand['id']
+    status = reply(env, 'input:discovery', run)
+    assert status['coverage']['kind'] == 'indeterminate' and status['items'] == len(upstream.videos)
+    assert len(upstream.requests) == 2 and all(p.startswith('/feeds/') for _, p in upstream.requests)
+    print('PASS atom-503 same-Demand recovery', flush=True)
     discover('atom', 'refresh', upstream.videos, 1, 'indeterminate')
     upstream.fault = 'loop'
     interrupted = discover('loop', 'complete', IDS[:100], 1, None)
