@@ -37,7 +37,7 @@ executable=$(printf '%s' "$build" | jq -er '
     select(.reason == "compiler-artifact" and .target.name == "youtube-input") | .executable')
 mkdir -m 700 "$out"
 install -m 700 "$executable" "$out/"
-install -m 600 parse.php YouTubeParser.php acquire.py stashd-plugin.json deno.LICENSE "$out/"
+install -m 600 parse.php YouTubeParser.php acquire.py history.py stashd-plugin.json deno.LICENSE "$out/"
 unzip -p "$archive" deno > "$out/deno"
 chmod 700 "$out/deno"
 printf '%s\n' "$revision" > "$out/sdk.commit"

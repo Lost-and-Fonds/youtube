@@ -2,13 +2,31 @@
 
 Experimental `stashd:plugin@0.20.0` Linux amd64 Input. See [the PHP/native reconciliation](RECONCILIATION.md) for the maintained reference, priorities and deliberate differences. This is not the Composer plugin or a release.
 
-## Current acquisition profile
+## Channel discovery (no acquisition)
 
-* Select `https://www.youtube.com/channel/UC…`, component `input`, producer namespace `youtube.com/channel-uploads-v1`. Probe and resolution are local. Discovery commits one bounded Atom window with **indeterminate** coverage. The feed root alone may omit `UC`; entries must match the full ID. Complete is still limited to that window. Upstream absence is not deletion.
+Select `https://www.youtube.com/channel/UC…`, component `input`, producer namespace `youtube.com/channel-uploads-v1`. Probe and resolution are local. To move an existing compatible Input, add `--replace-input INPUT_ID` to `input:create-external` with the reviewed new revision; do not create an unrelated catalogue. Keep prior packages for existing Runs.
+
+* `input:discover INPUT_ID --intent refresh` is one cheap, **indeterminate** Atom window. The feed root alone may omit `UC`; entries match the full ID. A missing entry is not deletion.
+* Use `input:discover INPUT_ID --intent complete` initially and periodically to reconcile history. Run Operations and inspect `input:discovery RUN_ID` and `input:discoveries RUN_ID [AFTER]`; discovery alone does not admit acquisition. Schedule the two intents independently, not a third discovery mode.
+* Without an API binding, the guest makes only anonymous, Core-mediated uploads-playlist browse requests. `history.py` uses the pinned yt-dlp `YoutubeTabIE` client context, flat playlist iterator and continuation extractor **offline**, one page at a time. It never follows a video URL or requests media. Relative timestamps are not publication dates; `published` may be null. No helper HTTP grant, playback session, CDN pin or JS runtime is needed for discovery.
+* With the optional `youtube-data-api` binding, complete calls `channels.list` for the uploads playlist then `playlistItems.list` in pages of at most 50. Use the primary exact `https://www.youtube.com` grant for refresh and this additional `http.json` field for complete (replace the example IP with a reviewed pin):
+
+```json
+"complete_key": {
+  "origin": "https://www.googleapis.com", "address": "192.0.2.1",
+  "header": "x-goog-api-key", "binding": {"slot": "youtube-data-api", "id": "catalogue"}
+}
+```
+
+As the Core service account install a dedicated API-restricted key from a private file, **not** an argument containing its value: `install -m 600 /secure/key-file "$STASHD_PLUGIN_HTTP_GRANTS/$REVISION/input/youtube-data-api.token"`. Keep grants outside the package and runtime mounts. Core supplies only the opaque reference, injects the sensitive header on exact HTTPS GETs and rechecks the grant and key on each request. An unavailable or rejected key fails the invocation, not an anonymous retry. Remove the binding and token to disable it between Runs. Neither strategy authorises playback.
+
+Each acknowledged batch stores stable video IDs, canonical watch references, observation facets and the next cursor together. Resume with the same intent, Input and strategy. Invalid listings, changed split pages, token cycles and interruption fail without claiming completion. A known unavailable entry or inconsistent API count makes coverage partial; exhaustive means the end of this accessible uploads listing, not a historical snapshot of deleted/private works or evidence of acquisition. The current profile bounds pages to 4 MiB, 512 continuations and Core's per-invocation budgets. Refresh remains separate.
+
+## Current acquisition profile
 * PHP 8.5 parses Atom only. `acquire.py` imports the SHA-256-pinned yt-dlp 2026.12.12 zipapp in isolated Python. `YoutubeDL.extract_info` extracts the selected video, verifies availability and chooses formats. The adapter checks the exact video and channel. `YoutubeDL.dl` runs yt-dlp's HTTPS downloader, including its byte-range requests, once per unaccepted track. There is no in-house player parser, URL extractor, fallback downloader, raw network access or postprocessing on the Vault.
 * Policy: require exact sizes and modification stamps. Prefer original separate AVC MP4 up to 720p plus AAC M4A, otherwise a combined AVC/AAC MP4 up to 1080p. Unlike the PHP default this explicitly bounds quality. Preserve separate originals as `video` and `audio` components of one `media` Asset, or `media` for a combined file. No lossy conversion or remux; FFmpeg is used only for test media. This profile does not support live, DRM, manifests or PO tokens. Extraction uses the packaged Deno 2.9.7 at `/plugin/deno` and the verified local yt-dlp-ejs 0.9.0 scripts in the pinned zipapp. No runtime component fetching. A sign-in refusal is terminal authentication failure. A Data API key does not grant playback rights.
 * The helper has no routable network namespace. Its only yt-dlp request handler exchanges frames over Core's private `STASHD_HTTP_FD`. Core checks exact HTTPS origins, IP pins, cooldown, grant validity and cumulative byte budget; guest and helper share that budget. Signed URLs travel only in transient helper records, never CLI arguments, checkpoints, diagnostics or archival metadata. yt-dlp media stdout goes directly to the reservation writer. The adapter checks MIME, ranges and MP4 signature. The SDK checks activity, normal zero exit, writer identity, finished size and checkpoint receipt. The host owns acceptance, verification, publication and release. Cancellation or a failed helper cannot turn a partial stream into a successful checkpoint.
-* `urn:stashd:youtube:capture:2` records canonical source, channel, video, tool digest and track identities. The `metadata` Asset contains this provenance, Atom observation, yt-dlp title, description and duration, with oEmbed author after title verification. Resume re-extracts, compares the `youtube/2/` basis, checks state, confirms compatibility and skips accepted components. A v1 capture is not silently resumed under the new basis.
+* `urn:stashd:youtube:capture:2` records canonical source, channel, video, tool digest and track identities. The `metadata` Asset contains this provenance, discovery observation, yt-dlp title, description and duration, with oEmbed author after title verification. Resume re-extracts, compares the `youtube/2/` basis, checks state, confirms compatibility and skips accepted components. A v1 capture is not silently resumed under the new basis.
 
 ## Optional dedicated playback session
 
@@ -52,7 +70,7 @@ cargo clippy --locked --all-targets -- -D warnings
 CARGO_NET_OFFLINE=true ./package.sh "$WORK/package" > "$WORK/package.sha256"
 ```
 
-The eight package files are the native executable, manifest, Atom parser and entry point, Python adapter, `sdk.commit`, `deno` and `deno.LICENSE`. Only staging may fetch the Deno archive; its checksum comes from the PHP helper lock. No credentials or grants are bundled. For a local OCI round trip use [stashd-packaging `9976c13`](https://github.com/Lost-and-Fonds/stashd-packaging/tree/9976c13a4b1a101a97792b927c32a509a6a3f4bc), umoci 0.6.0 and ORAS 1.3.3 as in [CI](../.github/workflows/ci.yml). Verify third-party digests independently.
+The nine package files are the native executable, manifest, Atom parser and entry point, acquisition and history Python adapters, `sdk.commit`, `deno` and `deno.LICENSE`. Only staging may fetch the Deno archive; its checksum comes from the PHP helper lock. No credentials or grants are bundled. For a local OCI round trip use [stashd-packaging `9976c13`](https://github.com/Lost-and-Fonds/stashd-packaging/tree/9976c13a4b1a101a97792b927c32a509a6a3f4bc), umoci 0.6.0 and ORAS 1.3.3 as in [CI](../.github/workflows/ci.yml). Verify third-party digests independently.
 
 ```sh
 digest=$("$PACK" "$WORK/package" linux-amd64 "$WORK/layout")
@@ -102,6 +120,8 @@ systemd-run --user --unit "stashd-capacity-channel-$RANDOM" --wait --pipe --coll
   --property=Delegate=yes --property=DelegateSubgroup=supervisor --working-directory="$PWD" \
   /usr/bin/python3 -B tests/channel.py "$CORE" "$root" "$WORK/proof"
 ```
+
+`tests/history.py` takes the same three arguments in a fresh delegated unit with a normal Core. It exercises anonymous flat pages, synthetic API credentials, interruptions, rollover, overlap, package replacement and partial listings without admitting acquisition.
 
 `tests/channel.py` uses the installed package, real yt-dlp, Core Operations, sandbox, cgroups, disposable PostgreSQL and a process-crash proof authority. Only provider HTTPS responses are fixtures. The half-second red and blue AVC/AAC clips are synthetic. Keep the result directory private. The harness checks two Items, historical exports, corrected metadata, exact pins and unchanged digest reuse. Fresh captures can create new versions without new payloads. It checks a synthetic playback session and replacement, primary-only authenticated requests, refusal, mid-extraction revocation, missing or mixed-domain files, wrong command and secret exclusion. It also checks helper cancellation, absent broker permission, denied CDN, sign-in, wrong identity, disguised HTML and truncation. Worker death at the post-checkpoint oEmbed request must retain the receipt without a repeated media request. Split-track tests verify three receipts, range responses, both original streams and unchanged reuse. These checks are not live preservation or a durability qualification.
 

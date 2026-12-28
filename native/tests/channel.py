@@ -39,7 +39,7 @@ def revision_of(package):
     # Recompute Core's exact package identity independently, including executable bits.
     tree = hashlib.sha256(b'stashd-rust-package-v1\0')
     assert {p.name for p in package.iterdir()} == {
-        'stashd-plugin.json', 'youtube-input', 'parse.php', 'YouTubeParser.php', 'acquire.py', 'sdk.commit',
+        'stashd-plugin.json', 'youtube-input', 'parse.php', 'YouTubeParser.php', 'acquire.py', 'history.py', 'sdk.commit',
         'deno', 'deno.LICENSE'}
     assert (package / 'deno').stat().st_mode & 0o100
     assert hashlib.sha256((package / 'deno').read_bytes()).hexdigest() == (
@@ -78,7 +78,7 @@ def install(url, deployment, policy):
     configured = reply(env, 'input:create-external', *selected, BASE + '/channel/' + CHANNEL, '--producer-namespace', DOMAIN)
     assert configured['resolved'] == CHANNEL and configured['revision'] == revision
     sdk = (PACKAGE / 'sdk.commit').read_text().strip()
-    assert sdk == '52bbf4e43cbf0c33e7e5fd6d2481d4b482db752a'
+    assert sdk == '6684478222dfab3b8061a9574a19ab7db0a886de'
     tools = {name: hashlib.sha256(Path('/usr/bin', name).read_bytes()).hexdigest()
              for name in ('php', 'yt-dlp')}
     assert tools['yt-dlp'] == SELECTOR

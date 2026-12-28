@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-stashd-sdk = { git = "https://github.com/Lost-and-Fonds/stashd-rust-sdk.git", rev = "52bbf4e43cbf0c33e7e5fd6d2481d4b482db752a" }
+stashd-sdk = { git = "https://github.com/Lost-and-Fonds/stashd-rust-sdk.git", rev = "6684478222dfab3b8061a9574a19ab7db0a886de" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

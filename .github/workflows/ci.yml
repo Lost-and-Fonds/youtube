@@ -16,6 +16,7 @@ jobs:
       - run: cargo fetch --locked
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
       - name: Stage the locked native package without a sibling checkout
         env:
           CARGO_NET_OFFLINE: 'true'
@@ -24,8 +25,9 @@ jobs:
           ./package.sh "$RUNNER_TEMP/package"
           cd "$RUNNER_TEMP/package"
           test -x youtube-input
-          test "$(cat sdk.commit)" = 52bbf4e43cbf0c33e7e5fd6d2481d4b482db752a
+          test "$(cat sdk.commit)" = 6684478222dfab3b8061a9574a19ab7db0a886de
           test -s acquire.py
+          test -s history.py
           test -s deno.LICENSE
           echo 'ce6a052beb97c2b92de67077e3f3924ba7c9661ede0d8dc2f66a116a3c841f21  deno' | sha256sum -c -
           ./deno --version | grep '^deno 2\.9\.7 '

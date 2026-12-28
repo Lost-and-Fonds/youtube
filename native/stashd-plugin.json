@@ -7,6 +7,7 @@
       "world": "input-world",
       "artifact": "youtube-input",
       "credential_slots": {
+        "youtube-data-api": {"label": "YouTube Data API key (complete discovery only)", "required": false},
         "youtube-cookies": {"label": "Dedicated YouTube playback session (Netscape)", "required": false}
       }
     }

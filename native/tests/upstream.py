@@ -11,6 +11,7 @@ from xml.sax.saxutils import escape
 
 CHANNEL = 'UC' + '0123456789abcdefghijKL'
 WEB = 'www.youtube.com'
+API = 'www.googleapis.com'
 CDN = 'rr1---sn-demo.googlevideo.com'
 VIDEO = 'RedVideo001'
 SECOND = 'BluVideo002'
@@ -109,7 +110,7 @@ class Upstream:
     def serve(self, root):
         cert, key = root / 'fixture.pem', root / 'server.key'
         subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-                        '-subj', '/CN=' + WEB, '-addext', f'subjectAltName=DNS:{WEB},DNS:{CDN}',
+                        '-subj', '/CN=' + WEB, '-addext', f'subjectAltName=DNS:{WEB},DNS:{CDN},DNS:{API}',
                         '-addext', 'basicConstraints=critical,CA:FALSE', '-addext', 'extendedKeyUsage=serverAuth',
                         '-keyout', key, '-out', cert], check=True, stderr=subprocess.PIPE)
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -123,6 +124,10 @@ class Upstream:
 
             def check_session(self):
                 path = urlsplit(self.path).path
+                if self.headers['Host'] == API:
+                    assert self.headers.get_all('X-Goog-Api-Key') == ['synthetic-secret-discovery']
+                else:
+                    assert not self.headers.get('X-Goog-Api-Key')
                 if fixture.session and (path in ('/watch', '/tv') or path.startswith(('/youtubei/', '/s/player/'))):
                     assert self.headers['Host'] == WEB
                     cookies = self.headers.get('Cookie', '').split('; ')
@@ -138,8 +143,11 @@ class Upstream:
                 assert self.headers['Host'] == self.server.expected_host == WEB
                 self.check_session()
                 assert self.headers.get_content_type() == 'application/json'
-                assert urlsplit(self.path).path in ('/youtubei/v1/next', '/youtubei/v1/player')
                 request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                if self.path == '/youtubei/v1/browse?prettyPrint=false':
+                    fixture.requests.append([WEB, self.path])
+                    return self.respond(*fixture.browse(request))
+                assert urlsplit(self.path).path in ('/youtubei/v1/next', '/youtubei/v1/player')
                 assert request['videoId'] in fixture.videos
                 fixture.requests.append([WEB, self.path])
                 self.respond(200, 'application/json', json.dumps(fixture.player(request['videoId'])).encode())
@@ -174,8 +182,9 @@ class Upstream:
                     pass  # The interrupted worker's transport disappears.
 
         with ThreadingHTTPServer(('127.0.0.42', 443), Handler) as web, \
-                ThreadingHTTPServer(('127.0.0.43', 443), Handler) as cdn:
-            for server, name in [(web, WEB), (cdn, CDN)]:
+                ThreadingHTTPServer(('127.0.0.43', 443), Handler) as cdn, \
+                ThreadingHTTPServer(('127.0.0.44', 443), Handler) as api:
+            for server, name in [(web, WEB), (cdn, CDN), (api, API)]:
                 server.expected_host = name
                 server.socket = tls.wrap_socket(server.socket, server_side=True)
                 Thread(target=server.serve_forever, daemon=True).start()
@@ -188,3 +197,4 @@ class Upstream:
                 self.release.set()
                 web.shutdown()
                 cdn.shutdown()
+                api.shutdown()
