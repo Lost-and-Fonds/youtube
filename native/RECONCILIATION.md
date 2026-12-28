@@ -6,7 +6,7 @@
 
 Use the maintained PHP YouTube Input as the behavioural reference, and retain the native Input's proven v0.20 identity, discovery and custody lifecycle. Delegate YouTube extraction, format selection and media transfer to yt-dlp; use FFmpeg where appropriate. Do not continue extending the bespoke watch-page/player/CDN downloader. The successful controlled campaigns established Stashd interoperability, not the merits of maintaining a replacement YouTube extractor.
 
-The immediate milestone is still one verified live single-video preservation on the isolated experimental deployment. The feature inventory below is a reconciliation and backlog, **not** a request to implement every legacy feature before that experiment.
+The isolated live single-video preservation milestone was accepted on 28 December 2026 (see below). The feature inventory below is a reconciliation and backlog, **not** a request to implement every legacy feature before that experiment.
 
 ## Reviewed evidence and scope
 
@@ -39,8 +39,8 @@ On the deployed PHP reference, read-only checks identified active 0.3.53, yt-dlp
 | Discovery errors | Some incomplete items recorded from helper; distinct region-unavailable observation | Typed authentication errors; strict identity checks | Keep typed errors; preserve known missing items; never label partial inventory exhaustive |
 | Selection | Filters Shorts/live; role-selective acquisition | Rejects options; Core branch adds exact --source-id selection | Preserve exact single-video selection, add legacy filters via native options |
 | Credential | Optional Data API key; named query-injected credential against Google API | No API slot; HTTP host currently one bearer policy | Implement equivalent named optional API slot using scoped host credential injection |
-| Download authentication | Optional authenticated session configuration exposed by legacy host | Optional `youtube-cookies` slot, exact extraction helper only. Sign-in denial maps to nonretryable authentication | Synthetic validation only; no PO token, browser integration or bearer/API-key substitution |
-| Actual acquisition | yt-dlp helper; FFmpeg for mux/extraction | yt-dlp `extract_info` and `dl`, mediated HTTPS, separate reserved stdout writers | Replaced custom route; controlled real-helper tests, not evidence of live access |
+| Download authentication | Optional authenticated session configuration exposed by legacy host | Optional `youtube-cookies` slot, exact extraction helper only. Sign-in denial maps to nonretryable authentication | Dedicated session verified in the single-video trial below; no PO token, browser integration or bearer/API-key substitution |
+| Actual acquisition | yt-dlp helper; FFmpeg for mux/extraction | yt-dlp `extract_info` and `dl`, mediated HTTPS, separate reserved stdout writers | Replaced custom route; controlled tests and two live captures below |
 | Dependencies | Packaged/pinned yt-dlp, Deno, FFmpeg across linux/amd64 and arm64 | Host PHP Atom parser, approved python3, SHA-256-pinned yt-dlp zipapp 2026.12.12 with EJS 0.9.0, packaged Deno 2.9.7 | Reused PHP Deno archive lock; Linux amd64 only; no FFmpeg mux or arm64 qualification |
 | Primary media | yt-dlp video, merged container; selectable audio mode | Prefer separate AVC ≤720p and AAC originals, otherwise combined MP4 ≤1080p | Preserve original bytes without muxing; configurable choices later |
 | Metadata | yt-dlp info JSON | Curated yt-dlp title, description, duration, Atom and oEmbed, `capture:2` tool and representation provenance | No raw info dump or ephemeral URLs; revalidate `youtube/2/` basis on Resume |
@@ -86,9 +86,17 @@ The legacy optional slots are `youtube-cookies` (Netscape session) and `youtube-
 
 Native revision `b70ccb530b541cc24ae1903d3d051dd571e509f34fa6fb793befe3616d6ea87b` was installed and verified on the isolated Linux amd64 deployment. Three offline runs through the sandboxed yt-dlp Deno provider executed both bundled scripts with matching hashes. The controlled installed-package campaign separately passed authenticated synthetic extraction, anonymous media, cancellation, revocation, custody recovery, history and split-track repeat. This is not evidence of a live authenticated session or a successful live transfer.
 
+### Accepted single-video trial — 28 December 2026 NZDT
+
+**Passed** on the isolated normal synchronized-local Vault. Exact tested sources: [YouTube `4a23c561e457265554c8479a588fbd2ca17fa144`](https://github.com/Lost-and-Fonds/youtube/commit/4a23c561e457265554c8479a588fbd2ca17fa144), [Core `179bd9e39ce0103ae08bc1a1734d0ad1ed2f66d0`](https://github.com/Lost-and-Fonds/stashd/commit/179bd9e39ce0103ae08bc1a1734d0ad1ed2f66d0), [SDK `52bbf4e43cbf0c33e7e5fd6d2481d4b482db752a`](https://github.com/Lost-and-Fonds/stashd-rust-sdk/commit/52bbf4e43cbf0c33e7e5fd6d2481d4b482db752a), Plugin API `b33c7d9cc9ec0c7cd609aff2900c3652f379d323` (0.20). Native Linux amd64 0.1.0 **installed revision** `b70ccb530b541cc24ae1903d3d051dd571e509f34fa6fb793befe3616d6ea87b`, not an OCI digest. yt-dlp 2026.12.12, EJS 0.9.0 and Deno 2.9.7 as pinned above. First worker: normal build with private broker host/status counters; repeat: unmodified normal worker. No fault build or authenticated download helper.
+
+Two Atom refreshes gave identical 15-entry observations and catalogue URIs. Only [Oculus Imperia — Beastmen: Chaos Abhumans](https://www.youtube.com/watch?v=pZECNuPgiSA) was admitted, SHA-256 source `8c94969a368fc45beb4e3f162df7e02c681bb6c686e761df399b231d4b166e1f`. Dedicated session for extraction only. The first transfer used 11 anonymous ranged responses. Each capture accepted 77,732,584 bytes of 1280×720 AVC (136), 23,846,781 bytes of AAC (140) and 1,871 bytes of curated JSON. Capture basis `youtube/2/472e4160ad0e9448ba1d478887803b871d408033609cfc6c9834efde9b9e57ea`. Both transactions settled and released. Both sets of exact pinned exports matched their receipts, SHA-512 inventories, sidecars, provenance and one another. Full decode completed with 44,200 frames and 24:33.399 audio. The repeat **transferred again** and created v2 of the same Item and both Assets, retaining v1 and reusing all three v1 payload paths. This was not a no-op or evidence of complete channel coverage.
+
+The small runtime probe did not predict real player memory. The kernel killed Deno twice at 256 MiB; with a 512 MiB plugin limit, peaks were 399.74 and 397.47 MiB. First and repeat acquisition workers took 662.160 s and 62.722 s. The 107-file private evidence manifest SHA-256 is `b521e5b0ea41fe99f7c3855236383e58f7433abd5a04667e1cd494980b985944`; no session, host inventory or media is distributed here.
+
 ## Implementation order (not a new broad goal)
 
-**P0 — get the live trial working**
+**P0 — get the live trial working (accepted; original criteria)**
 - Where a PHP deployment is available, inspect its actual configured plugin revision and evidence of recent acquisition without accessing or exporting credentials or changing production. Reuse the existing supported helper path and tool packaging decisions.
 - Implement the smallest generic helper-host and SDK support needed for real yt-dlp acquisition. Use ordinary supported access; report authentication failures accurately. Port the PHP invocation/output semantics rather than extending the native player parser.
 - On controlled responses, prove helper output enters existing staged custody, exact verification, one cancelled/failed helper produces no false receipt, and resume retains already accepted work. Then retry one selected existing video Item on the isolated experimental deployment. Leave existing production installations and all other discovered Items unaffected.
@@ -111,4 +119,4 @@ Do not hold P0 hostage to P2. Do not introduce scheduler, UI, release pipelines,
 
 Use this comparison as the YouTube provider behavioural inventory. Before adding a feature, locate the equivalent in the PHP reference and decide whether to reuse, port, intentionally replace or defer it. Record that decision in the owning provider documentation, with a test for actual behaviour. Keep Core generic and apply the v0.20 contract instead of copying legacy runtime internals.
 
-For the current P0 milestone, yt-dlp needs to do the actual acquisition. Complete one verified live preservation through the installed native Input, or demonstrate a concrete remaining external access constraint. Keep the existing successful native fixture and live discovery evidence; never claim a successful archive without verified receipts and exports. P1 follows, and P2 is tracked work, not a release blocker for the experiment.
+Keep the accepted P0 fixture and live trial evidence; never claim a successful archive without verified receipts and exports. P1 concerns discovery only. P2 is tracked work, not a release blocker for the experiment.
