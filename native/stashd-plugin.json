@@ -2,5 +2,14 @@
   "id": "youtube",
   "version": "0.1.0",
   "contract": "stashd:plugin@0.20.0",
-  "components": {"input": {"world": "input-world", "artifact": "youtube-input"}}
+  "components": {
+    "input": {
+      "world": "input-world",
+      "artifact": "youtube-input",
+      "credential_slots": {
+        "youtube-data-api": {"label": "YouTube Data API key (complete discovery only)", "required": false},
+        "youtube-cookies": {"label": "Dedicated YouTube playback session (Netscape)", "required": false}
+      }
+    }
+  }
 }

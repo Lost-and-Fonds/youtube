@@ -6,31 +6,18 @@ require __DIR__ . '/YouTubeParser.php';
 
 use YouTube\Native\YouTubeParser;
 
-$mode = $argv[1] ?? '';
-$arguments = array_slice($argv ?? [], 2);
-
-$expected = match ($mode) {
-    'feed' => 1,
-    'player' => 2,
-    default => -1,
-};
-
 try {
-    if ($expected === -1 || count($arguments) !== $expected) {
-        throw new RuntimeException('usage: parse.php feed CHANNEL_ID | parse.php player VIDEO_ID CHANNEL_ID');
+    if ($argc !== 3 || $argv[1] !== 'feed') {
+        throw new RuntimeException('usage: parse.php feed CHANNEL_ID');
     }
 
-    $parser = new YouTubeParser();
     $document = stream_get_contents(STDIN);
 
     if ($document === false) {
         throw new RuntimeException('cannot read provider response');
     }
 
-    $payload = match ($mode) {
-        'feed' => $parser->feed($document, $arguments[0]),
-        'player' => $parser->player($document, $arguments[0], $arguments[1]),
-    };
+    $payload = (new YouTubeParser())->feed($document, $argv[2]);
 
     fwrite(STDOUT, json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n");
 } catch (Throwable) {
